@@ -1,0 +1,26 @@
+{
+  "port": 7681,
+  "hosts": [
+    {
+      "id": "server",
+      "label": "home server",
+      "host": "192.0.2.10",
+      "port": 22,
+      "username": "you",
+      "keyFile": "~/.ssh/id_ed25519"
+    },
+    {
+      "id": "lab-vm",
+      "label": "lab VM",
+      "host": "192.0.2.20",
+      "username": "lab",
+      "keyFile": "~/.ssh/lab-vm"
+    }
+  ],
+  "endpoint": {
+    "namespace": "your-hf-username",
+    "name": "your-endpoint-name",
+    "tokenFile": "~/.cache/huggingface/token",
+    "pricePerHour": 2.5
+  }
+}

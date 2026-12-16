@@ -1,0 +1,6 @@
+node_modules/
+# Your machines and file paths live here; config.example.json is the shareable template.
+config.json
+# Host keys remembered on first connection.
+known-hosts.json
+*.log

@@ -1,0 +1,94 @@
+# Lab console
+
+A small local web page that keeps the terminals for your own machines in one place.
+Each machine opens as a browser tab with a real SSH terminal, already signed in with the
+key you use today. A status strip shows which machines are up and lets you pause or
+resume a Hugging Face Inference Endpoint, so a forgotten GPU does not keep billing.
+
+```
+┌ Lab console ─────────────────────────────────────────────┐
+│ [server ●] [lab VM ●] [+]         my-model: running      │
+│                                   $2.50/h  [Pause]       │
+├──────────────────────────────────────────────────────────┤
+│ you@server:~$ _                                          │
+└──────────────────────────────────────────────────────────┘
+```
+
+## What it does
+
+- **Terminals in tabs.** One tab per machine, with `+` for more sessions. Resizing,
+  colours, full-screen programs such as `tmux` and `htop` all work.
+- **No typing of credentials.** The server process reads your existing SSH key files
+  and connects for you. Keys and tokens never reach the browser.
+- **Machine status.** A dot per machine shows whether its SSH port answers.
+- **Endpoint control.** Shows the state of one Hugging Face Inference Endpoint and
+  offers Pause or Resume.
+- **Reconnect.** When a session ends, press Enter in its tab to connect again.
+
+## Setup
+
+Requires Node.js 22 or newer.
+
+```
+npm install --ignore-scripts
+cp config.example.json config.json    # then edit it
+npm start
+```
+
+`npm start` prints a link and opens it in your browser. On Windows, `start.cmd` does
+the same from a double-click.
+
+### config.json
+
+| Field | Meaning |
+|---|---|
+| `port` | Local port for the page. Default 7681. |
+| `hosts[].id` | Short name used internally: lowercase letters, digits, dashes. |
+| `hosts[].label` | Name shown on the tab. |
+| `hosts[].host`, `port`, `username` | Where to connect. Port defaults to 22. |
+| `hosts[].keyFile` | Path to the private key for that machine. `~` is your home folder. |
+| `endpoint` | Optional. `namespace`, `name`, `tokenFile` (a file holding a Hugging Face token) and `pricePerHour` for display. |
+
+`config.json` holds paths, not secrets, and is ignored by git all the same because it
+describes your network.
+
+## Security
+
+The page is a shell on every configured machine, so access is deliberately narrow:
+
+- **This computer only.** It listens on `127.0.0.1` and refuses requests whose `Host`
+  header is anything else, which blocks DNS-rebinding from outside sites.
+- **A secret per run.** The printed link carries a random 256-bit secret. It is
+  exchanged for an `HttpOnly`, `SameSite=Strict` cookie and dropped from the address bar.
+  Without it nothing is served, not even the page's scripts.
+- **Same-page checks.** Terminal connections and the pause and resume actions must come
+  from the page itself; requests from other sites open in the same browser are refused.
+- **Host keys are pinned.** A machine's SSH host key is remembered on first connection
+  (`known-hosts.json`). If it later changes, the connection is refused with an explanation.
+- **Key-based login only.** There is no password prompt and nothing to store.
+
+Passphrase-protected keys are not supported yet. Anyone who can run programs as you on
+this computer can already read your keys; this tool does not change that.
+
+## Tests
+
+```
+npm test
+```
+
+The tests cover the access checks, config validation, host-key pinning and the endpoint
+client. They start the server on a free local port and contact nothing outside it.
+
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `server.js` | HTTP server, WebSocket bridge to SSH |
+| `lib/auth.js` | The secret, cookie and origin checks |
+| `lib/config.js` | Loading and validating `config.json` |
+| `lib/hostkeys.js` | Host-key pinning |
+| `lib/endpoint.js` | Hugging Face endpoint status, pause, resume |
+| `public/` | The page: tabs, terminals, status strip |
+
+Built with [xterm.js](https://xtermjs.org/), [ssh2](https://github.com/mscdex/ssh2) and
+[ws](https://github.com/websockets/ws).

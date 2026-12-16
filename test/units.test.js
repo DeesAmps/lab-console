@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { cookieValue, fromThisPage, hasSession, localHost, newSecret, sameSecret } from '../lib/auth.js';
+import { checkConfig, expandHome } from '../lib/config.js';
+import { Endpoint } from '../lib/endpoint.js';
+import { HostKeys, fingerprint } from '../lib/hostkeys.js';
+
+const host = { id: 'box', host: '192.0.2.1', username: 'me', keyFile: '~/.ssh/key' };
+
+test('a secret only matches itself', () => {
+  const secret = newSecret();
+  assert.equal(sameSecret(secret, secret), true);
+  assert.equal(sameSecret(secret + 'x', secret), false);
+  assert.equal(sameSecret('', secret), false);
+  assert.equal(sameSecret(undefined, secret), false);
+  assert.notEqual(newSecret(), newSecret());
+});
+
+test('the session cookie is found among others', () => {
+  assert.equal(cookieValue('a=1; lab_console=abc; b=2'), 'abc');
+  assert.equal(cookieValue('not_lab_console=abc'), null);
+  assert.equal(cookieValue(undefined), null);
+  assert.equal(hasSession({ headers: { cookie: 'lab_console=s3' } }, 's3'), true);
+  assert.equal(hasSession({ headers: { cookie: 'lab_console=nope' } }, 's3'), false);
+  assert.equal(hasSession({ headers: {} }, 's3'), false);
+});
+
+test('only this page and this machine are accepted', () => {
+  assert.equal(fromThisPage({ headers: { origin: 'http://127.0.0.1:7681' } }, 7681), true);
+  assert.equal(fromThisPage({ headers: { origin: 'http://localhost:7681' } }, 7681), true);
+  assert.equal(fromThisPage({ headers: { origin: 'http://127.0.0.1:9999' } }, 7681), false);
+  assert.equal(fromThisPage({ headers: { origin: 'https://evil.example' } }, 7681), false);
+  assert.equal(fromThisPage({ headers: {} }, 7681), false);
+  assert.equal(localHost({ headers: { host: '127.0.0.1:7681' } }, 7681), true);
+  assert.equal(localHost({ headers: { host: 'evil.example:7681' } }, 7681), false);
+});
+
+test('config: defaults are filled in and ~ is expanded', () => {
+  const config = checkConfig({ hosts: [host] });
+  assert.equal(config.port, 7681);
+  assert.equal(config.hosts[0].port, 22);
+  assert.equal(config.hosts[0].label, 'box');
+  assert.equal(config.hosts[0].keyFile, path.join(os.homedir(), '.ssh/key'));
+  assert.equal(config.endpoint, null);
+  assert.equal(expandHome('C:/keys/k'), 'C:/keys/k');
+});
+
+test('config: mistakes are named', () => {
+  assert.throws(() => checkConfig({ hosts: [] }), /at least one machine/);
+  assert.throws(() => checkConfig({ hosts: [{ ...host, id: 'Bad Id' }] }), /hosts\[0\]\.id/);
+  assert.throws(() => checkConfig({ hosts: [host, host] }), /used twice/);
+  assert.throws(() => checkConfig({ hosts: [{ ...host, keyFile: '' }] }), /keyFile is required/);
+  assert.throws(() => checkConfig({ port: 0, hosts: [host] }), /port must be/);
+  assert.throws(() => checkConfig({ hosts: [host], endpoint: { name: 'x' } }), /endpoint\.namespace/);
+});
+
+test('host keys: first seen is remembered, a different key is refused', () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'labc-')), 'known.json');
+  const keys = new HostKeys(file);
+  assert.equal(keys.check('box', Buffer.from('key-one')), 'new');
+  assert.equal(keys.check('box', Buffer.from('key-one')), 'known');
+  assert.equal(keys.check('box', Buffer.from('key-two')), 'changed');
+  assert.equal(new HostKeys(file).check('box', Buffer.from('key-one')), 'known');
+  assert.match(fingerprint(Buffer.from('key-one')), /^SHA256:[A-Za-z0-9+/]+$/);
+});
+
+test('endpoint: the token goes to Hugging Face and never into the summary', async () => {
+  const tokenFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'labc-')), 'token');
+  fs.writeFileSync(tokenFile, 'hf_test_token\n');
+  const calls = [];
+  const fakeFetch = async (url, options) => {
+    calls.push({ url, method: options.method, auth: options.headers.Authorization });
+    return { ok: true, json: async () => ({ status: { state: 'running', message: 'Endpoint is ready' } }) };
+  };
+  const endpoint = new Endpoint({ namespace: 'me', name: 'model', tokenFile, pricePerHour: 2.5 }, fakeFetch);
+  const status = await endpoint.status();
+  await endpoint.pause();
+  assert.deepEqual(status, { name: 'model', state: 'running', message: 'Endpoint is ready', billing: true, pricePerHour: 2.5 });
+  assert.equal(JSON.stringify(status).includes('hf_test_token'), false);
+  assert.equal(calls[0].auth, 'Bearer hf_test_token');
+  assert.equal(calls[0].url, 'https://api.endpoints.huggingface.cloud/v2/endpoint/me/model');
+  assert.deepEqual([calls[1].method, calls[1].url.endsWith('/pause')], ['POST', true]);
+  assert.equal(endpoint.summarise({ status: { state: 'paused' } }).billing, false);
+});
+
+test('endpoint: a failure is reported without the token', async () => {
+  const tokenFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'labc-')), 'token');
+  fs.writeFileSync(tokenFile, 'hf_test_token');
+  const endpoint = new Endpoint({ namespace: 'me', name: 'model', tokenFile }, async () => ({ ok: false, status: 403 }));
+  await assert.rejects(endpoint.status(), (e) => /403/.test(e.message) && !e.message.includes('hf_test_token'));
+});

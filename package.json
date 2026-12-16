@@ -1,0 +1,18 @@
+{
+  "name": "lab-console",
+  "version": "0.1.0",
+  "description": "A small local web console: SSH terminals for your machines in browser tabs, plus pause and resume for a Hugging Face Inference Endpoint.",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "ssh2": "^1.17.0",
+    "ws": "^8.23.3"
+  }
+}

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lab console</title>
+  <link rel="stylesheet" href="/vendor/xterm.css">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header>
+    <nav id="tabs" role="tablist" aria-label="Sessions"></nav>
+    <div id="new">
+      <button id="new-button" type="button" aria-haspopup="true" aria-expanded="false" title="New session">+</button>
+      <div id="new-menu" role="menu" hidden></div>
+    </div>
+    <div id="endpoint" hidden>
+      <span id="endpoint-dot" class="dot"></span>
+      <span id="endpoint-text"></span>
+      <button id="endpoint-button" type="button" hidden></button>
+    </div>
+  </header>
+  <main id="terminals"></main>
+  <script src="/vendor/xterm.js"></script>
+  <script src="/vendor/addon-fit.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
