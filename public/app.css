@@ -85,3 +85,47 @@ main { flex: 1; min-height: 0; position: relative; }
 .pane .xterm { height: 100%; }
 .empty { display: grid; place-items: center; height: 100%; color: var(--muted); }
 button:focus-visible, .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+dialog {
+  width: min(720px, calc(100vw - 48px));
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+}
+dialog::backdrop { background: rgb(0 0 0 / 55%); }
+dialog h2 { margin: 0 0 8px; font-size: 16px; font-weight: 600; }
+dialog p { margin: 0 0 12px; color: var(--wait); }
+dialog pre {
+  max-height: 40vh;
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  font: 13px/1.45 "Cascadia Mono", Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+dialog .actions { display: flex; justify-content: flex-end; gap: 8px; }
+dialog button {
+  padding: 6px 16px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  cursor: pointer;
+}
+dialog button:hover { border-color: var(--accent); }
+#toast {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+}
+#toast[hidden] { display: none; }

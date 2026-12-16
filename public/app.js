@@ -1,4 +1,5 @@
-// Lab console page: one terminal per tab, a dot per machine, and the endpoint's pause/resume control.
+// Lab console page: one terminal per tab, a dot per machine, the endpoint's pause/resume control,
+// and copy and paste that cannot run a command by accident.
 (() => {
   const tabsEl = document.getElementById('tabs');
   const panesEl = document.getElementById('terminals');
@@ -8,6 +9,9 @@
   const epDot = document.getElementById('endpoint-dot');
   const epText = document.getElementById('endpoint-text');
   const epButton = document.getElementById('endpoint-button');
+  const pasteDialog = document.getElementById('paste-dialog');
+  const toastEl = document.getElementById('toast');
+  const { cleanPaste, pasteWarning, pastePreview } = LabPaste;
 
   const sessions = [];
   let hosts = [];
@@ -20,6 +24,65 @@
     const node = Object.assign(document.createElement(tag), props);
     node.append(...children);
     return node;
+  }
+
+  let toastTimer = null;
+  function toast(text) {
+    toastEl.textContent = text;
+    toastEl.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (toastEl.hidden = true), 1600);
+  }
+
+  /** Copies the terminal's selection. Returns false when nothing is selected. */
+  function copySelection(session) {
+    const text = session.term.getSelection();
+    if (!text) return false;
+    navigator.clipboard.writeText(text).then(
+      () => toast(`Copied ${text.length.toLocaleString('en-US')} characters`),
+      () => toast('The browser refused to copy'),
+    );
+    session.term.clearSelection();
+    return true;
+  }
+
+  /** Asks before a paste that could run commands. Resolves true to go ahead. */
+  function confirmPaste(session, clean, warning) {
+    return new Promise((resolve) => {
+      document.getElementById('paste-target').textContent = session.host.label;
+      document.getElementById('paste-warning').textContent = warning;
+      document.getElementById('paste-preview').textContent = pastePreview(clean);
+      const confirm = document.getElementById('paste-confirm');
+      const cancel = document.getElementById('paste-cancel');
+      const finish = (ok) => {
+        confirm.onclick = cancel.onclick = pasteDialog.onclose = null;
+        if (pasteDialog.open) pasteDialog.close();
+        session.term.focus();
+        resolve(ok);
+      };
+      confirm.onclick = () => finish(true);
+      cancel.onclick = () => finish(false);
+      pasteDialog.onclose = () => finish(false);
+      pasteDialog.showModal();
+      cancel.focus(); // Enter cancels: going ahead takes a deliberate click or Tab.
+    });
+  }
+
+  /** Every paste goes through here, whatever started it. */
+  async function pasteText(session, raw) {
+    const clean = cleanPaste(raw);
+    if (!clean || pasteDialog.open) return;
+    const warning = pasteWarning(clean);
+    if (warning && !(await confirmPaste(session, clean, warning))) return;
+    session.term.paste(clean);
+  }
+
+  async function pasteFromClipboard(session) {
+    try {
+      await pasteText(session, await navigator.clipboard.readText());
+    } catch {
+      toast('Allow clipboard access for this page, or paste with Ctrl+V');
+    }
   }
 
   function select(session) {
@@ -74,6 +137,29 @@
     sessions.push(session);
     term.open(pane);
     select(session);
+
+    // Copy: Ctrl+C with text selected, or Ctrl+Shift+C. Without a selection, Ctrl+C still interrupts.
+    // Paste: Ctrl+V or Ctrl+Shift+V. Returning false hands the key to the browser, whose paste event is caught below.
+    term.attachCustomKeyEventHandler((e) => {
+      if (e.type !== 'keydown' || !e.ctrlKey || e.altKey || e.metaKey) return true;
+      const key = e.key.toLowerCase();
+      if (key === 'c' && (e.shiftKey || term.hasSelection())) {
+        copySelection(session);
+        e.preventDefault();
+        return false;
+      }
+      return key !== 'v';
+    });
+    pane.addEventListener('paste', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      pasteText(session, e.clipboardData?.getData('text/plain') ?? '');
+    }, true);
+    // Right-click: copy when text is selected, otherwise paste.
+    pane.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (!copySelection(session)) pasteFromClipboard(session);
+    });
 
     term.onData((input) => session.socket?.readyState === WebSocket.OPEN && session.socket.send(JSON.stringify({ input })));
     term.onResize(({ cols, rows }) => session.socket?.readyState === WebSocket.OPEN && session.socket.send(JSON.stringify({ cols, rows })));

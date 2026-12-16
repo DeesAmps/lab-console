@@ -92,3 +92,33 @@ test('endpoint: a failure is reported without the token', async () => {
   const endpoint = new Endpoint({ namespace: 'me', name: 'model', tokenFile }, async () => ({ ok: false, status: 403 }));
   await assert.rejects(endpoint.status(), (e) => /403/.test(e.message) && !e.message.includes('hf_test_token'));
 });
+
+import { createRequire } from 'node:module';
+const { cleanPaste, pasteWarning, pastePreview } = createRequire(import.meta.url)('../public/paste.cjs');
+
+test('paste: a copied line never runs itself', () => {
+  assert.equal(cleanPaste('ls -la\n'), 'ls -la');
+  assert.equal(cleanPaste('ls -la\r\n\r\n'), 'ls -la');
+  assert.equal(pasteWarning(cleanPaste('ls -la\n')), null);
+});
+
+test('paste: escape sequences and control characters are removed', () => {
+  // The "end of paste" marker must not survive, or the rest would arrive as typed input.
+  assert.equal(cleanPaste('echo safe\x1b[201~rm -rf ~'), 'echo safe[201~rm -rf ~');
+  assert.equal(cleanPaste('a\x00b\x07c\x7fd\x9be'), 'abcde');
+  assert.equal(cleanPaste('tab\there'), 'tab\there');
+  assert.equal(cleanPaste(null), '');
+});
+
+test('paste: several lines or a very long paste ask first', () => {
+  assert.match(pasteWarning(cleanPaste('cd /tmp\r\nrm -rf *\n')), /2 lines/);
+  assert.match(pasteWarning('x'.repeat(5001)), /5,001 characters/);
+  assert.equal(pasteWarning('x'.repeat(5000)), null);
+});
+
+test('paste: the preview is cut to a readable size', () => {
+  const preview = pastePreview(Array.from({ length: 20 }, (_, i) => `line ${i}`).join('\n'));
+  assert.equal(preview.split('\n').length, 13);
+  assert.match(preview, /… 8 more lines$/);
+  assert.equal(pastePreview('y'.repeat(300)).length, 161);
+});

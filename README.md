@@ -24,6 +24,25 @@ resume a Hugging Face Inference Endpoint, so a forgotten GPU does not keep billi
 - **Endpoint control.** Shows the state of one Hugging Face Inference Endpoint and
   offers Pause or Resume.
 - **Reconnect.** When a session ends, press Enter in its tab to connect again.
+- **Copy and paste that cannot run a command by accident.** See below.
+
+## Copy and paste
+
+| To do this | Use |
+|---|---|
+| Copy | Select text, then `Ctrl+C` or `Ctrl+Shift+C`, or right-click |
+| Paste | `Ctrl+V` or `Ctrl+Shift+V`, or right-click with nothing selected |
+| Interrupt a program | `Ctrl+C` with nothing selected, as usual |
+
+Pasting into a shell is where accidents happen, so every paste is checked first:
+
+- **A copied line never runs itself.** Trailing newlines are removed, so the text lands
+  on the command line and waits for you to press Enter.
+- **Several lines ask first.** A box shows what is about to be pasted and where. Cancel
+  has the focus, so a stray Enter does not confirm it.
+- **Hidden control characters are removed.** Text copied from a web page can carry
+  escape sequences that make a terminal treat the rest of a paste as typed commands.
+  They are stripped before anything is sent.
 
 ## Setup
 
@@ -76,8 +95,8 @@ this computer can already read your keys; this tool does not change that.
 npm test
 ```
 
-The tests cover the access checks, config validation, host-key pinning and the endpoint
-client. They start the server on a free local port and contact nothing outside it.
+The tests cover the access checks, config validation, host-key pinning, paste cleaning
+and the endpoint client. They start the server on a free local port and contact nothing outside it.
 
 ## Layout
 
@@ -89,6 +108,7 @@ client. They start the server on a free local port and contact nothing outside i
 | `lib/hostkeys.js` | Host-key pinning |
 | `lib/endpoint.js` | Hugging Face endpoint status, pause, resume |
 | `public/` | The page: tabs, terminals, status strip |
+| `public/paste.cjs` | What a paste may contain; shared by the page and the tests |
 
 Built with [xterm.js](https://xtermjs.org/), [ssh2](https://github.com/mscdex/ssh2) and
 [ws](https://github.com/websockets/ws).

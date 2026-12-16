@@ -21,8 +21,19 @@
     </div>
   </header>
   <main id="terminals"></main>
+  <dialog id="paste-dialog" aria-labelledby="paste-title">
+    <h2 id="paste-title">Paste into <span id="paste-target"></span>?</h2>
+    <p id="paste-warning"></p>
+    <pre id="paste-preview"></pre>
+    <div class="actions">
+      <button id="paste-cancel" type="button">Cancel</button>
+      <button id="paste-confirm" type="button">Paste</button>
+    </div>
+  </dialog>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
   <script src="/vendor/xterm.js"></script>
   <script src="/vendor/addon-fit.js"></script>
+  <script src="/paste.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>
