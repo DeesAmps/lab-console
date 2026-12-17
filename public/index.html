@@ -14,13 +14,33 @@
       <button id="new-button" type="button" aria-haspopup="true" aria-expanded="false" title="New session">+</button>
       <div id="new-menu" role="menu" hidden></div>
     </div>
+    <button id="files-button" type="button" aria-expanded="false" aria-controls="files" title="Copy files from this machine to this computer">Files</button>
     <div id="endpoint" hidden>
       <span id="endpoint-dot" class="dot"></span>
       <span id="endpoint-text"></span>
       <button id="endpoint-button" type="button" hidden></button>
     </div>
   </header>
-  <main id="terminals"></main>
+  <div id="work">
+    <main id="terminals"></main>
+    <aside id="files" aria-label="Files" hidden>
+      <div class="files-head">
+        <strong id="files-host"></strong>
+        <button id="files-up" type="button" title="Up one folder">↑</button>
+        <button id="files-reload" type="button" title="Reload">⟳</button>
+        <button id="files-close" type="button" title="Close">×</button>
+      </div>
+      <form id="files-path-form">
+        <input id="files-path" type="text" spellcheck="false" autocomplete="off" aria-label="Folder on the machine">
+      </form>
+      <ul id="files-list"></ul>
+      <div id="files-status" role="status" aria-live="polite" hidden>
+        <div id="files-status-text"></div>
+        <progress id="files-progress" max="1" value="0" hidden></progress>
+        <button id="files-reveal" type="button" hidden>Open folder</button>
+      </div>
+    </aside>
+  </div>
   <dialog id="paste-dialog" aria-labelledby="paste-title">
     <h2 id="paste-title">Paste into <span id="paste-target"></span>?</h2>
     <p id="paste-warning"></p>

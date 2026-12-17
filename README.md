@@ -25,6 +25,7 @@ resume a Hugging Face Inference Endpoint, so a forgotten GPU does not keep billi
   offers Pause or Resume.
 - **Reconnect.** When a session ends, press Enter in its tab to connect again.
 - **Copy and paste that cannot run a command by accident.** See below.
+- **Files.** Browse a machine's folders and copy a file to this computer. See below.
 
 ## Copy and paste
 
@@ -44,6 +45,21 @@ Pasting into a shell is where accidents happen, so every paste is checked first:
   escape sequences that make a terminal treat the rest of a paste as typed commands.
   They are stripped before anything is sent.
 
+## Files
+
+**Files** in the header opens a panel for the machine in the active tab. It starts in
+your home folder there: click a folder to open it, `↑` to go up, or type a path and
+press Enter. Click a file to copy it to this computer.
+
+- Copies land in `~/Downloads/lab-console/<machine id>/`. Set `downloads` in
+  `config.json` to use another folder. **Open folder** shows it in the file manager.
+- **Nothing is overwritten.** A name already taken becomes `report (1).pdf`, and so on.
+- **The original stays where it is.** Files are copied, never moved or deleted.
+- A copy in progress is written as `name.part` and renamed when complete, so a file
+  with its real name is always whole.
+
+One file at a time; folders and sending files to a machine are not supported yet.
+
 ## Setup
 
 Requires Node.js 22 or newer.
@@ -62,6 +78,7 @@ the same from a double-click.
 | Field | Meaning |
 |---|---|
 | `port` | Local port for the page. Default 7681. |
+| `downloads` | Folder on this computer for copied files. Default `~/Downloads/lab-console`. |
 | `hosts[].id` | Short name used internally: lowercase letters, digits, dashes. |
 | `hosts[].label` | Name shown on the tab. |
 | `hosts[].host`, `port`, `username` | Where to connect. Port defaults to 22. |
@@ -84,6 +101,8 @@ The page is a shell on every configured machine, so access is deliberately narro
   from the page itself; requests from other sites open in the same browser are refused.
 - **Host keys are pinned.** A machine's SSH host key is remembered on first connection
   (`known-hosts.json`). If it later changes, the connection is refused with an explanation.
+- **Copied files stay in one folder.** A file's name on the machine never decides where
+  it is written here: it is reduced to a plain, Windows-safe name inside the downloads folder.
 - **Key-based login only.** There is no password prompt and nothing to store.
 
 Passphrase-protected keys are not supported yet. Anyone who can run programs as you on
@@ -95,8 +114,8 @@ this computer can already read your keys; this tool does not change that.
 npm test
 ```
 
-The tests cover the access checks, config validation, host-key pinning, paste cleaning
-and the endpoint client. They start the server on a free local port and contact nothing outside it.
+The tests cover the access checks, config validation, host-key pinning, paste cleaning,
+file naming and the endpoint client. They start the server on a free local port and contact nothing outside it.
 
 ## Layout
 
@@ -106,6 +125,8 @@ and the endpoint client. They start the server on a free local port and contact 
 | `lib/auth.js` | The secret, cookie and origin checks |
 | `lib/config.js` | Loading and validating `config.json` |
 | `lib/hostkeys.js` | Host-key pinning |
+| `lib/ssh.js` | How every SSH connection is made: key file and pinned host key |
+| `lib/files.js` | Listing remote folders and copying a file here, over SFTP |
 | `lib/endpoint.js` | Hugging Face endpoint status, pause, resume |
 | `public/` | The page: tabs, terminals, status strip |
 | `public/paste.cjs` | What a paste may contain; shared by the page and the tests |

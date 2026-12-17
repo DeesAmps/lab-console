@@ -1,6 +1,6 @@
 // Lab console: serves one local page with SSH terminals in tabs.
 // Listens on 127.0.0.1 only. See lib/auth.js for how requests are checked.
-import { exec } from 'node:child_process';
+import { exec, execFile } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -11,7 +11,9 @@ import { WebSocketServer } from 'ws';
 import { COOKIE, fromThisPage, hasSession, localHost, newSecret, sameSecret } from './lib/auth.js';
 import { loadConfig } from './lib/config.js';
 import { Endpoint } from './lib/endpoint.js';
+import { Files } from './lib/files.js';
 import { HostKeys } from './lib/hostkeys.js';
+import { sshOptions } from './lib/ssh.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const FILES = {
@@ -38,7 +40,7 @@ export function reachable(host, port, timeoutMs = 1500) {
   });
 }
 
-export function createApp(config, { secret = newSecret(), hostKeys, endpoint } = {}) {
+export function createApp(config, { secret = newSecret(), hostKeys, endpoint, files = new Files(config, hostKeys), reveal = openFolder } = {}) {
   const port = config.port;
   const send = (res, status, body, type = 'text/plain; charset=utf-8', extra = {}) => {
     res.writeHead(status, {
@@ -100,8 +102,76 @@ export function createApp(config, { secret = newSecret(), hostKeys, endpoint } =
         return json(res, 502, { error: e.message });
       }
     }
+
+    if (url.pathname === '/api/files' && req.method === 'GET') {
+      const hostId = url.searchParams.get('host');
+      if (!knownHost(hostId)) return json(res, 404, { error: 'No such machine.' });
+      try {
+        return json(res, 200, await files.list(hostId, url.searchParams.get('path') || ''));
+      } catch (e) {
+        return json(res, 502, { error: e.message });
+      }
+    }
+    if (req.method === 'POST' && (url.pathname === '/api/files/download' || url.pathname === '/api/files/reveal')) {
+      if (!fromThisPage(req, port)) return send(res, 403, 'Forbidden');
+      const body = await readJson(req);
+      if (!body) return json(res, 400, { error: 'The request was not understood.' });
+      if (!knownHost(body.host)) return json(res, 404, { error: 'No such machine.' });
+      if (url.pathname === '/api/files/reveal') {
+        // The folder comes from the config and the machine's id, never from the page.
+        const folder = files.folder(body.host);
+        fs.mkdirSync(folder, { recursive: true });
+        reveal(folder);
+        return json(res, 200, { folder });
+      }
+      return download(res, body.host, body.path);
+    }
     return send(res, 404, 'Not found');
   });
+
+  const knownHost = (id) => typeof id === 'string' && config.hosts.some((h) => h.id === id);
+
+  /** Reads a small JSON body. Resolves null when it is too large or not JSON. */
+  function readJson(req) {
+    return new Promise((resolve) => {
+      let text = '';
+      req.setEncoding('utf8');
+      req.on('data', (chunk) => {
+        text += chunk;
+        if (text.length > 65536) {
+          resolve(null);
+          req.destroy();
+        }
+      });
+      req.on('end', () => {
+        try {
+          const value = JSON.parse(text);
+          resolve(value && typeof value === 'object' ? value : null);
+        } catch {
+          resolve(null);
+        }
+      });
+      req.on('error', () => resolve(null));
+    });
+  }
+
+  /** Copies a file to this computer, answering with one JSON object per line: progress, then the result or an error. */
+  async function download(res, hostId, remotePath) {
+    res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    const line = (value) => res.write(`${JSON.stringify(value)}\n`);
+    let last = 0;
+    try {
+      const saved = await files.download(hostId, remotePath, (received, size) => {
+        if (Date.now() - last < 150) return;
+        last = Date.now();
+        line({ received, size });
+      });
+      line({ saved: saved.name, folder: saved.folder, size: saved.size });
+    } catch (e) {
+      line({ error: e.message });
+    }
+    res.end();
+  }
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
   server.on('upgrade', (req, socket, head) => {
@@ -159,34 +229,24 @@ export function createApp(config, { secret = newSecret(), hostKeys, endpoint } =
     });
     ssh.on('close', close);
 
-    let privateKey;
+    let options;
     try {
-      privateKey = fs.readFileSync(host.keyFile);
-    } catch {
-      note(`The key file for ${host.label} could not be read.`);
+      options = sshOptions(host, hostKeys, note);
+    } catch (e) {
+      note(e.message);
       return close();
     }
-    ssh.connect({
-      host: host.host,
-      port: host.port,
-      username: host.username,
-      privateKey,
-      readyTimeout: 10000,
-      keepaliveInterval: 20000,
-      hostVerifier: (key) => {
-        const result = hostKeys ? hostKeys.check(host.id, key) : 'known';
-        if (result === 'changed') {
-          note(`${host.label} presented a different host key than before. Refusing to connect. ` +
-            'If the machine was rebuilt, delete its entry from known-hosts.json and try again.');
-          return false;
-        }
-        if (result === 'new') note(`First connection to ${host.label}: its host key is now remembered.`);
-        return true;
-      },
-    });
+    ssh.connect(options);
   }
 
+  server.on('close', () => files.close());
   return { server, secret, state };
+}
+
+/** Shows a folder in the system's file manager. */
+function openFolder(folder) {
+  const program = process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
+  execFile(program, [folder], () => {});
 }
 
 // Started directly: load the config, listen, print the link and open it.

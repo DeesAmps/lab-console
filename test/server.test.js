@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { WebSocket } from 'ws';
 import { createApp } from '../server.js';
@@ -10,7 +12,7 @@ function start(t) {
     const probe = http.createServer().listen(0, '127.0.0.1', () => {
       const port = probe.address().port;
       probe.close(() => {
-        const config = { port, hosts: [{ id: 'box', label: 'Box', host: '127.0.0.1', port: 1, username: 'me', keyFile: 'missing' }] };
+        const config = { port, downloads: path.join(os.tmpdir(), 'labc-test-downloads'), hosts: [{ id: 'box', label: 'Box', host: '127.0.0.1', port: 1, username: 'me', keyFile: 'missing' }] };
         const calls = [];
         const endpoint = {
           name: 'model',
@@ -18,7 +20,7 @@ function start(t) {
           status: async () => ({ name: 'model', state: 'running', billing: true, pricePerHour: 2.5 }),
           pause: async () => (calls.push('pause'), { name: 'model', state: 'paused', billing: false, pricePerHour: 2.5 }),
         };
-        const app = createApp(config, { secret: 'test-secret', endpoint });
+        const app = createApp(config, { secret: 'test-secret', endpoint, reveal: (folder) => calls.push(folder) });
         app.server.listen(port, '127.0.0.1', () => {
           t.after(() => app.server.close());
           resolve({ port, calls, base: `http://127.0.0.1:${port}` });
@@ -31,7 +33,7 @@ function start(t) {
 const cookie = { Cookie: 'lab_console=test-secret' };
 
 /** A raw request, so headers such as Host can be set freely. */
-function request(port, { method = 'GET', path = '/', headers = {} } = {}) {
+function request(port, { method = 'GET', path = '/', headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
     const req = http.request({ host: '127.0.0.1', port, method, path, headers }, (res) => {
       let body = '';
@@ -39,7 +41,7 @@ function request(port, { method = 'GET', path = '/', headers = {} } = {}) {
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
     });
     req.on('error', reject);
-    req.end();
+    req.end(body);
   });
 }
 
@@ -114,4 +116,36 @@ test('an accepted terminal explains a missing key file and closes', async (t) =>
   const result = await socket(port, { ...cookie, Origin: base });
   assert.equal(result.notes.length, 1);
   assert.match(result.notes[0], /key file for Box could not be read/);
+});
+
+test('files: listing needs the cookie, a known machine, and reports why it failed', async (t) => {
+  const { port } = await start(t);
+  assert.equal((await request(port, { path: '/api/files?host=box' })).status, 403);
+  assert.equal((await request(port, { path: '/api/files?host=nope', headers: cookie })).status, 404);
+  const res = await request(port, { path: '/api/files?host=box&path=/tmp', headers: cookie });
+  assert.equal(res.status, 502);
+  assert.match(JSON.parse(res.body).error, /key file for Box could not be read/);
+});
+
+test('files: downloading and opening the folder need the cookie and this page as origin', async (t) => {
+  const { port, calls, base } = await start(t);
+  const body = JSON.stringify({ host: 'box', path: '/tmp/report.pdf' });
+  for (const path of ['/api/files/download', '/api/files/reveal']) {
+    assert.equal((await request(port, { method: 'POST', path, headers: cookie, body })).status, 403, path);
+    assert.equal((await request(port, { method: 'POST', path, headers: { ...cookie, Origin: 'https://evil.example' }, body })).status, 403, path);
+    assert.equal((await request(port, { method: 'POST', path, headers: { Origin: base }, body })).status, 403, path);
+    assert.equal((await request(port, { method: 'POST', path, headers: { ...cookie, Origin: base }, body: '{"host":"nope"}' })).status, 404, path);
+    assert.equal((await request(port, { method: 'POST', path, headers: { ...cookie, Origin: base }, body: 'not json' })).status, 400, path);
+  }
+  assert.deepEqual(calls, []);
+  const failed = await request(port, { method: 'POST', path: '/api/files/download', headers: { ...cookie, Origin: base }, body });
+  assert.match(JSON.parse(failed.body.trim()).error, /key file for Box could not be read/);
+});
+
+test('files: opening the folder ignores any path the page sends', async (t) => {
+  const { port, calls, base } = await start(t);
+  const body = JSON.stringify({ host: 'box', path: 'C:/Windows', folder: 'C:/Windows' });
+  const res = await request(port, { method: 'POST', path: '/api/files/reveal', headers: { ...cookie, Origin: base }, body });
+  assert.equal(res.status, 200);
+  assert.deepEqual(calls, [path.join(os.tmpdir(), 'labc-test-downloads', 'box')]);
 });

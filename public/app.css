@@ -51,7 +51,7 @@ header {
 .dot.wait { background: var(--wait); }
 button { font: inherit; }
 #new { position: relative; display: flex; align-items: center; }
-#new-button, #endpoint-button, #new-menu button {
+#new-button, #endpoint-button, #new-menu button, #files-button, #files button {
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--bg);
@@ -59,7 +59,7 @@ button { font: inherit; }
   cursor: pointer;
 }
 #new-button { width: 28px; height: 28px; margin-bottom: 4px; }
-#new-button:hover, #endpoint-button:hover, #new-menu button:hover { border-color: var(--accent); }
+#new-button:hover, #endpoint-button:hover, #new-menu button:hover, #files-button:hover, #files button:hover { border-color: var(--accent); }
 #new-menu {
   position: absolute;
   top: 34px;
@@ -79,7 +79,8 @@ button { font: inherit; }
 #endpoint[hidden] { display: none; }
 #endpoint-button { padding: 4px 12px; }
 #endpoint-button:disabled { opacity: 0.5; cursor: default; }
-main { flex: 1; min-height: 0; position: relative; }
+#work { flex: 1; min-height: 0; display: flex; }
+main { flex: 1; min-width: 0; position: relative; }
 .pane { position: absolute; inset: 0; padding: 8px; }
 .pane[hidden] { display: none; }
 .pane .xterm { height: 100%; }
@@ -118,6 +119,56 @@ dialog button {
   cursor: pointer;
 }
 dialog button:hover { border-color: var(--accent); }
+#files-button { align-self: center; margin: 0 0 4px 8px; padding: 3px 12px; }
+#files-button[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+#files-button:disabled { opacity: 0.5; cursor: default; }
+#files {
+  display: flex;
+  flex-direction: column;
+  width: min(380px, 45vw);
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+}
+#files[hidden] { display: none; }
+.files-head { display: flex; align-items: center; gap: 4px; padding: 8px 8px 6px 12px; }
+.files-head strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.files-head button { width: 28px; height: 28px; }
+#files-path-form { padding: 0 8px 8px; }
+#files-path {
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px "Cascadia Mono", Consolas, monospace;
+}
+#files-path:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+#files-list { flex: 1; min-height: 0; margin: 0; padding: 0 4px 8px; overflow-y: auto; list-style: none; }
+#files-list .note { padding: 12px 8px; color: var(--muted); }
+#files-list .note.error { color: var(--down); }
+#files #files-list button {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 8px;
+  border-color: transparent;
+  background: none;
+  text-align: left;
+}
+#files #files-list button:hover { background: var(--bg); border-color: var(--line); }
+#files #files-list button:disabled { color: var(--muted); cursor: default; }
+#files-list .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#files-list .dir .name { color: var(--accent); }
+#files-list .meta { flex: none; color: var(--muted); font-size: 12px; white-space: nowrap; }
+#files-list .get { flex: none; color: var(--muted); }
+#files-list button:hover .get { color: var(--accent); }
+#files-status { padding: 10px 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+#files-status[hidden] { display: none; }
+#files-status.error #files-status-text { color: var(--down); }
+#files-status progress { width: 100%; margin-top: 6px; accent-color: var(--accent); }
+#files-reveal { margin-top: 8px; padding: 4px 12px; }
 #toast {
   position: fixed;
   right: 16px;

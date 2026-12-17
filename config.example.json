@@ -1,5 +1,6 @@
 {
   "port": 7681,
+  "downloads": "~/Downloads/lab-console",
   "hosts": [
     {
       "id": "server",

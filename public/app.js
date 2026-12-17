@@ -38,13 +38,35 @@
   function copySelection(session) {
     const text = session.term.getSelection();
     if (!text) return false;
-    navigator.clipboard.writeText(text).then(
-      () => toast(`Copied ${text.length.toLocaleString('en-US')} characters`),
-      () => toast('The browser refused to copy'),
-    );
+    const copied = () => toast(`Copied ${text.length.toLocaleString('en-US')} characters`);
+    const refused = () => toast(legacyCopy(session, text) ? `Copied ${text.length.toLocaleString('en-US')} characters` : 'The browser refused to copy');
+    // The async clipboard is missing or refuses on some pages and browsers: fall back to the old way.
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(copied, refused);
+    else refused();
     session.term.clearSelection();
     return true;
   }
+
+  /** Copies through a hidden text box, for when navigator.clipboard is not allowed. */
+  function legacyCopy(session, text) {
+    const box = el('textarea', { value: text });
+    box.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+    document.body.append(box);
+    box.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch {
+      ok = false;
+    }
+    box.remove();
+    session.term.focus();
+    return ok;
+  }
+
+  /** True when the program in the terminal has asked for mouse events, so a plain drag selects nothing. */
+  const mouseTaken = (term) => (term.modes?.mouseTrackingMode ?? 'none') !== 'none';
+  const SHIFT_HINT = 'This program is using the mouse: hold Shift and drag to select';
 
   /** Asks before a paste that could run commands. Resolves true to go ahead. */
   function confirmPaste(session, clean, warning) {
@@ -97,6 +119,7 @@
       session.term.focus();
     }
     showEmpty();
+    syncFiles();
   }
 
   function showEmpty() {
@@ -144,7 +167,7 @@
       if (e.type !== 'keydown' || !e.ctrlKey || e.altKey || e.metaKey) return true;
       const key = e.key.toLowerCase();
       if (key === 'c' && (e.shiftKey || term.hasSelection())) {
-        copySelection(session);
+        if (!copySelection(session)) toast(mouseTaken(term) ? SHIFT_HINT : 'Nothing is selected');
         e.preventDefault();
         return false;
       }
@@ -154,6 +177,14 @@
       e.preventDefault();
       e.stopPropagation();
       pasteText(session, e.clipboardData?.getData('text/plain') ?? '');
+    }, true);
+    // A full-screen program (pi, vim, tmux) can take the mouse, and then dragging selects nothing: say how to select.
+    let dragFrom = null;
+    pane.addEventListener('mousedown', (e) => (dragFrom = e.button === 0 ? [e.clientX, e.clientY] : null), true);
+    pane.addEventListener('mouseup', (e) => {
+      const moved = dragFrom && Math.hypot(e.clientX - dragFrom[0], e.clientY - dragFrom[1]) > 12;
+      dragFrom = null;
+      if (moved && !e.shiftKey && mouseTaken(term) && !term.hasSelection()) toast(SHIFT_HINT);
     }, true);
     // Right-click: copy when text is selected, otherwise paste.
     pane.addEventListener('contextmenu', (e) => {
@@ -197,6 +228,153 @@
       });
     });
   }
+
+  // ---- Files panel: browse the active tab's machine and copy a file to this computer. ----
+  const filesEl = document.getElementById('files');
+  const filesButton = document.getElementById('files-button');
+  const filesList = document.getElementById('files-list');
+  const filesPath = document.getElementById('files-path');
+  const filesStatus = document.getElementById('files-status');
+  const filesStatusText = document.getElementById('files-status-text');
+  const filesProgress = document.getElementById('files-progress');
+  const filesReveal = document.getElementById('files-reveal');
+  const folders = new Map(); // host id -> the folder last shown for it
+  let filesHost = null;
+  let listing = 0; // counts requests, so a slow answer for an old folder is ignored
+  let downloading = false;
+
+  function size(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    const units = ['KB', 'MB', 'GB', 'TB'];
+    let value = bytes / 1024;
+    let unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+      value /= 1024;
+      unit++;
+    }
+    return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+  }
+
+  function when(ms) {
+    const date = new Date(ms);
+    const sameYear = date.getFullYear() === new Date().getFullYear();
+    return date.toLocaleString([], sameYear ? { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' } : { year: 'numeric', month: 'short', day: 'numeric' });
+  }
+
+  const parent = (folder) => folder.replace(/\/[^/]+\/?$/, '') || '/';
+  const child = (folder, name) => (folder.endsWith('/') ? folder : `${folder}/`) + name;
+
+  function fileStatus(text, { error = false, progress = null, reveal = false } = {}) {
+    filesStatus.hidden = !text;
+    filesStatus.classList.toggle('error', error);
+    filesStatusText.textContent = text;
+    filesProgress.hidden = progress === null;
+    if (progress !== null) filesProgress.value = progress;
+    filesReveal.hidden = !reveal;
+  }
+
+  function filesNote(text, error = false) {
+    filesList.replaceChildren(el('li', { className: `note${error ? ' error' : ''}`, textContent: text }));
+  }
+
+  async function showFolder(folder) {
+    const host = filesHost;
+    if (!host) return;
+    const mine = ++listing;
+    filesNote('Loading…');
+    let body;
+    try {
+      const res = await fetch(`/api/files?host=${encodeURIComponent(host.id)}&path=${encodeURIComponent(folder)}`);
+      body = await res.json();
+      if (!res.ok) throw new Error(body.error);
+    } catch (e) {
+      if (mine === listing) filesNote(e.message || 'The folder could not be listed.', true);
+      return;
+    }
+    if (mine !== listing) return;
+    folders.set(host.id, body.path);
+    filesPath.value = body.path;
+    const rows = body.entries.map((entry) => {
+      const isDir = entry.type === 'dir';
+      const button = el('button', { type: 'button', className: entry.type, disabled: entry.type === 'other' },
+        el('span', { className: 'name', textContent: isDir ? `${entry.name}/` : entry.name, title: entry.name }),
+        el('span', { className: 'meta', textContent: isDir ? '' : [entry.size === null ? '' : size(entry.size), entry.mtime ? when(entry.mtime) : ''].filter(Boolean).join(' · ') }),
+        el('span', { className: 'get', textContent: entry.type === 'file' ? '⤓' : '' }));
+      if (isDir) button.title = `Open ${entry.name}`;
+      if (entry.type === 'file') button.title = `Copy ${entry.name} to this computer`;
+      button.addEventListener('click', () => (isDir ? showFolder(child(body.path, entry.name)) : download(host, child(body.path, entry.name), entry.name)));
+      return el('li', {}, button);
+    });
+    if (rows.length) filesList.replaceChildren(...rows);
+    else filesNote('This folder is empty.');
+  }
+
+  async function download(host, remotePath, name) {
+    if (downloading) return toast('One file at a time: wait for the current one to finish');
+    downloading = true;
+    fileStatus(`Copying ${name}…`, { progress: 0 });
+    let result = { error: 'The console stopped answering.' };
+    try {
+      const res = await fetch('/api/files/download', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ host: host.id, path: remotePath }) });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'The download was refused.');
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+      let text = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += value;
+        const lines = text.split('\n');
+        text = lines.pop();
+        for (const line of lines) {
+          if (!line) continue;
+          const msg = JSON.parse(line);
+          if (msg.saved || msg.error) result = msg;
+          else if (msg.size) fileStatus(`Copying ${name}… ${size(msg.received)} of ${size(msg.size)}`, { progress: msg.received / msg.size });
+        }
+      }
+    } catch (e) {
+      result = { error: e.message };
+    }
+    downloading = false;
+    if (result.error) return fileStatus(`${name} was not copied. ${result.error}`, { error: true });
+    filesReveal.dataset.host = host.id;
+    fileStatus(`Saved ${result.saved} (${size(result.size)}) in ${result.folder}`, { reveal: true });
+  }
+
+  /** Points the panel at the active tab's machine. */
+  function syncFiles() {
+    filesButton.disabled = !active;
+    if (!active && !filesEl.hidden) toggleFiles(false);
+    if (filesEl.hidden || !active || filesHost?.id === active.host.id) return;
+    filesHost = active.host;
+    document.getElementById('files-host').textContent = filesHost.label;
+    filesPath.value = folders.get(filesHost.id) ?? '';
+    showFolder(filesPath.value);
+  }
+
+  function toggleFiles(show = filesEl.hidden) {
+    filesEl.hidden = !show;
+    filesButton.setAttribute('aria-expanded', String(show));
+    if (!show) filesHost = null;
+    else syncFiles();
+    if (active) {
+      active.fit.fit();
+      active.term.focus();
+    }
+  }
+
+  filesButton.addEventListener('click', () => toggleFiles());
+  document.getElementById('files-close').addEventListener('click', () => toggleFiles(false));
+  document.getElementById('files-up').addEventListener('click', () => showFolder(parent(filesPath.value)));
+  document.getElementById('files-reload').addEventListener('click', () => showFolder(filesPath.value));
+  document.getElementById('files-path-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    showFolder(filesPath.value.trim());
+  });
+  filesReveal.addEventListener('click', async () => {
+    const res = await fetch('/api/files/reveal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ host: filesReveal.dataset.host }) }).catch(() => null);
+    if (!res?.ok) toast('The folder could not be opened');
+  });
 
   function renderMenu() {
     newMenu.replaceChildren(

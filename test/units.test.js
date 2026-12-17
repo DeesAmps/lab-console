@@ -6,6 +6,7 @@ import test from 'node:test';
 import { cookieValue, fromThisPage, hasSession, localHost, newSecret, sameSecret } from '../lib/auth.js';
 import { checkConfig, expandHome } from '../lib/config.js';
 import { Endpoint } from '../lib/endpoint.js';
+import { Files, freeName, inside, localName } from '../lib/files.js';
 import { HostKeys, fingerprint } from '../lib/hostkeys.js';
 
 const host = { id: 'box', host: '192.0.2.1', username: 'me', keyFile: '~/.ssh/key' };
@@ -91,6 +92,52 @@ test('endpoint: a failure is reported without the token', async () => {
   fs.writeFileSync(tokenFile, 'hf_test_token');
   const endpoint = new Endpoint({ namespace: 'me', name: 'model', tokenFile }, async () => ({ ok: false, status: 403 }));
   await assert.rejects(endpoint.status(), (e) => /403/.test(e.message) && !e.message.includes('hf_test_token'));
+});
+
+test('config: downloads has a default and can be set', () => {
+  assert.equal(checkConfig({ hosts: [host] }).downloads, path.join(os.homedir(), 'Downloads', 'lab-console'));
+  assert.equal(checkConfig({ hosts: [host], downloads: '~/reports' }).downloads, path.join(os.homedir(), 'reports'));
+  assert.throws(() => checkConfig({ hosts: [host], downloads: 5 }), /downloads must be/);
+});
+
+test('files: a remote name cannot choose where its copy is written', () => {
+  assert.equal(localName('report.pdf'), 'report.pdf');
+  assert.equal(localName('../../etc/passwd'), 'passwd');
+  assert.equal(localName('a\\b\\evil.exe'), 'evil.exe');
+  assert.equal(localName('C:x?*.txt'), 'C_x__.txt');
+  assert.equal(localName('..'), 'file');
+  assert.equal(localName(''), 'file');
+  assert.equal(localName('notes. . '), 'notes');
+  assert.equal(localName('CON'), '_CON');
+  assert.equal(localName('nul.txt'), '_nul.txt');
+  assert.equal(localName('console.log'), 'console.log');
+  assert.equal(localName('tab\there'), 'tab_here');
+  assert.equal(inside('/d/box', '/d/box/a.txt'), true);
+  assert.equal(inside('/d/box', '/d/box/../a.txt'), false);
+  assert.equal(inside('/d/box', '/d/box'), false);
+  for (const bad of ['../x', '..\\x', '/abs/x', 'C:\\x', '..']) {
+    assert.equal(inside('/d/box', path.join('/d/box', localName(bad))), true, bad);
+  }
+});
+
+test('files: a name already taken is never reused', () => {
+  const taken = (...names) => (f) => names.includes(path.basename(f));
+  assert.equal(freeName('/d', 'r.pdf', taken()), 'r.pdf');
+  assert.equal(freeName('/d', 'r.pdf', taken('r.pdf')), 'r (1).pdf');
+  assert.equal(freeName('/d', 'r.pdf', taken('r.pdf', 'r (1).pdf')), 'r (2).pdf');
+  assert.equal(freeName('/d', 'r.pdf', taken('r.pdf.part')), 'r (1).pdf');
+  assert.equal(freeName('/d', 'README', taken('README')), 'README (1)');
+  assert.equal(freeName('/d', 'a.tar.gz', taken('a.tar.gz')), 'a.tar (1).gz');
+});
+
+test('files: each machine has its own folder, and failures are explained', async () => {
+  const config = checkConfig({ hosts: [{ ...host, keyFile: path.join(os.tmpdir(), 'labc-no-such-key') }], downloads: path.join(os.tmpdir(), 'labc-dl') });
+  const files = new Files(config, null);
+  assert.equal(files.folder('box'), path.join(os.tmpdir(), 'labc-dl', 'box'));
+  await assert.rejects(files.list('box', ''), /key file for box could not be read/);
+  await assert.rejects(files.list('nope', ''), /No such machine/);
+  await assert.rejects(files.download('box', ''), /No file was named/);
+  assert.equal(files.links.size, 0);
 });
 
 import { createRequire } from 'node:module';
