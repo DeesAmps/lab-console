@@ -120,6 +120,7 @@ main { flex: 1; min-width: 0; position: relative; }
 .vpn-select { max-width: 11em; }
 .vpn-result { margin-top: 4px; color: var(--muted); overflow-wrap: anywhere; }
 .vpn-result.bad { color: var(--down); }
+.vpn-result.wait { color: var(--wait); }
 .m-actions { display: flex; gap: 8px; margin-top: auto; padding: 8px 14px 12px; }
 #dashboard .m-actions button { padding: 3px 12px; }
 .card { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }

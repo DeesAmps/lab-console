@@ -323,7 +323,7 @@ test('vpn: a switch answers with the result, and each refusal has its status', a
   assert.deepEqual(vpn.calls, [['rotate', 'pi', 'us-chi'], ['rotate', 'pi', undefined]]);
 
   // A failed or unknown outcome is still an answer about the switch, not an error of the request.
-  const lost = { ok: false, error: 'The switch did not finish in time. Its outcome is unknown.', status: 'egress IP: 2.2.2.2' };
+  const lost = { ok: false, unknown: true, error: 'The switch did not finish in time. Its outcome is unknown.', status: 'egress IP: 2.2.2.2' };
   vpn.rotate = async () => lost;
   const unknown = await post(JSON.stringify({ host: 'pi' }));
   assert.equal(unknown.status, 200);

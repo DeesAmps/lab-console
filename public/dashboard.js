@@ -144,7 +144,7 @@
 // A card whose machine has a VPN script also gets a VPN row, asked for when the Dashboard is shown and every 60 s. ----
 (() => {
   const { el } = LabConsole;
-  const { bytes, rate, percent, uptime, sparkPoints, hot, vpnQuestion, vpnResult, vpnChoices } = LabDash;
+  const { bytes, rate, percent, uptime, sparkPoints, hot, vpnQuestion, vpnResult, vpnAfterSwitch, vpnChoices } = LabDash;
   const container = document.getElementById('machines');
   const SVG = 'http://www.w3.org/2000/svg';
   const EVERY = 5000;
@@ -278,9 +278,9 @@
     let switching = false;
     let asked = 0; // an answer to an older list request is dropped
 
-    function showResult(text, failed) {
+    function showResult(text, failed, unknown = false) {
       result.textContent = text;
-      result.className = failed ? 'vpn-result bad' : 'vpn-result';
+      result.className = failed ? 'vpn-result bad' : unknown ? 'vpn-result wait' : 'vpn-result';
       result.hidden = !text;
     }
 
@@ -332,7 +332,7 @@
       showResult('', false);
       draw();
       let answer = null;
-      let conflict = false;
+      let code = null; // the HTTP status; null when no answer came (the switch may still go on on the machine)
       try {
         // A random switch sends no name at all: the console answers a null or empty one with 400.
         const res = await fetch('/api/vpn/rotate', {
@@ -340,16 +340,18 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(name ? { host: m.id, name } : { host: m.id }),
         });
+        code = res.status;
         answer = await res.json().catch(() => null);
-        conflict = res.status === 409;
       } catch {
         answer = null;
       }
       switching = false;
-      const line = vpnResult(answer);
-      showResult(conflict && answer && answer.error ? answer.error : line.text, line.failed);
+      const line = vpnResult(answer, code);
+      showResult(code === 409 && answer && answer.error ? answer.error : line.text, line.failed, line.unknown);
+      // The status line shows where the switch went at once, not the old server beside "Now on …".
+      if (code === 200) info = vpnAfterSwitch(info, answer);
       draw();
-      refresh();
+      refresh(); // after any outcome, unknown ones included
     }
 
     go.addEventListener('click', () => select.value && run(select.value));

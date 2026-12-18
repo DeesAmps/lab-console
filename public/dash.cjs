@@ -117,16 +117,38 @@
     return `Switch ${label}'s VPN to ${to}? Running scans and sessions on ${label} may see dropped connections.`;
   }
 
-  /** One line for the answer to a switch, and whether it is a failure. A missing answer is a failure. */
-  function vpnResult(answer) {
-    if (!answer || typeof answer !== 'object') return { text: 'Not switched: the console did not answer.', failed: true };
-    if (answer.ok === true && answer.unchanged) return { text: `Already on ${answer.name}`, failed: false };
-    if (answer.ok === true) {
-      const where = answer.to ? `${answer.name} · ${answer.to}` : answer.name;
-      return { text: `Now on ${where}${answer.note ? ` ${answer.note}` : ''}`, failed: false };
+  const CHECK = ' Check the server shown here once it refreshes.';
+
+  /**
+   * One line for the answer to a switch. `status` is the HTTP status, or null when no answer came at all.
+   * "Not switched" only when the request was refused or the script said it failed; when the switch may have
+   * happened (no answer, a timeout, an exit 0 that said nothing readable) the outcome is unknown.
+   */
+  function vpnResult(answer, status = 200) {
+    const body = answer && typeof answer === 'object' ? answer : null;
+    if (typeof status === 'number' && status !== 200) {
+      return { text: `Not switched: ${(body && body.error) || `the console answered ${status}.`}`, failed: true, unknown: false };
     }
-    const why = answer.error || 'the console did not answer.';
-    return { text: `Not switched: ${why}${answer.status ? ` ${answer.status}` : ''}`, failed: true };
+    const unknown = (why) => ({ text: `Outcome unknown: ${why}${CHECK}`, failed: false, unknown: true });
+    if (status === null) return unknown('the console did not answer.');
+    if (!body) return unknown("the console's answer could not be read.");
+    if (body.ok === true && body.unchanged) return { text: `Already on ${body.name}`, failed: false, unknown: false };
+    if (body.ok === true) {
+      const where = body.to ? `${body.name} · ${body.to}` : body.name;
+      return { text: `Now on ${where}${body.note ? ` ${body.note}` : ''}`, failed: false, unknown: false };
+    }
+    if (body.ok === false && !body.unknown) return { text: `Not switched: ${body.error || 'the switch failed.'}`, failed: true, unknown: false };
+    let why = body.error || "the console's answer could not be read.";
+    if (typeof body.status === 'string' && body.status) why += ` ${body.status}`;
+    else if (body.status === null) why += ' The machine did not answer a status check either.';
+    return unknown(why);
+  }
+
+  /** The row's info after a switch: a success moves the active server and exit IP at once; anything else leaves it. */
+  function vpnAfterSwitch(info, answer) {
+    if (!info || info.error || !answer || answer.ok !== true) return info;
+    if (answer.unchanged) return { ...info, active: answer.name };
+    return { ...info, active: answer.name, ip: answer.to || null };
   }
 
   /** The servers to offer in the list: all except the active one. */
@@ -135,7 +157,7 @@
     return servers.filter((name) => name !== info.active);
   }
 
-  const api = { endpointView, spending, startQuestion, minutes, bytes, rate, percent, uptime, sparkPoints, hot, vpnQuestion, vpnResult, vpnChoices };
+  const api = { endpointView, spending, startQuestion, minutes, bytes, rate, percent, uptime, sparkPoints, hot, vpnQuestion, vpnResult, vpnAfterSwitch, vpnChoices };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.LabDash = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

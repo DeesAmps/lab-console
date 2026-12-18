@@ -1038,8 +1038,10 @@ test('vpn: every rotate outcome is understood', () => {
   assert.deepEqual(parseRotate(1, 'no such config: ../etc\n'), { ok: false, error: 'The switch failed.' });
   assert.deepEqual(parseRotate(1, `[!] ${'x'.repeat(300)}\n`), { ok: false, error: 'x'.repeat(200) });
   assert.deepEqual(parseRotate(1, '\n  \n'), { ok: false, error: 'The switch failed.' });
-  // Exit 0 that says neither where it went nor that it stayed is not taken as a success.
-  assert.equal(parseRotate(0, 'something else\n').ok, false);
+  // Exit 0 that says neither where it went nor that it stayed is not taken as a success, but it most likely switched.
+  assert.deepEqual(parseRotate(0, 'something else\n'), { ok: false, unknown: true, error: 'The switch ended without saying which server it is on.' });
+  // A script-reported failure is not marked unknown.
+  assert.equal(parseRotate(1, '[!] x\n').unknown, undefined);
 });
 
 test('vpn: the rotate wrapper is one fixed line, and a bad name or script cannot be put into it', () => {
@@ -1179,6 +1181,7 @@ test('vpn: one switch at a time, and the lock outlives a timeout', async () => {
   remote.answers.rotate = async () => ({ code: null, stdout: '[*] wg0: switching to us-chi\n', ended: false });
   assert.deepEqual(await vpn.rotate('pi', 'us-chi'), {
     ok: false,
+    unknown: true,
     error: 'The switch did not finish in time. Its outcome is unknown.',
     status: 'egress IP: 203.0.113.237',
   });
@@ -1241,7 +1244,7 @@ test('vpn: an end seen while status runs after a lost switch does not free the l
     return { code: 0, stdout: '[*] egress IP: 198.51.100.169\n', ended: true };
   };
   const result = await vpn.rotate('pi', 'us-chi');
-  assert.deepEqual(result, { ok: false, error: 'The switch did not finish in time. Its outcome is unknown.', status: 'egress IP: 198.51.100.169' });
+  assert.deepEqual(result, { ok: false, unknown: true, error: 'The switch did not finish in time. Its outcome is unknown.', status: 'egress IP: 198.51.100.169' });
   remote.answers.rotate = vpnRemote().answers.rotate;
   const before = remote.commands.length;
   assert.equal((await refusal(vpn.rotate('pi'))).code, 'busy');
@@ -1302,16 +1305,25 @@ test('dash: the VPN question names the machine and the server, or says random', 
 });
 
 test('dash: each answer to a switch has one line, and a failure is marked as one', () => {
-  assert.deepEqual(dash.vpnResult({ ok: true, from: 'us-chi', to: '203.0.113.237', name: 'us-lax' }), { text: 'Now on us-lax · 203.0.113.237', failed: false });
-  assert.equal(dash.vpnResult({ ok: true, to: '1.2.3.4', name: 'us-lax', note: 'The IP did not change.' }).text, 'Now on us-lax · 1.2.3.4 The IP did not change.');
-  assert.equal(dash.vpnResult({ ok: true, name: 'us-lax' }).text, 'Now on us-lax');
-  assert.deepEqual(dash.vpnResult({ ok: true, unchanged: true, name: 'us-chi' }), { text: 'Already on us-chi', failed: false });
-  assert.deepEqual(dash.vpnResult({ ok: false, error: 'Unknown server.' }), { text: 'Not switched: Unknown server.', failed: true });
-  assert.equal(dash.vpnResult({ ok: false, error: 'It timed out.', status: 'wg0 is up' }).text, 'Not switched: It timed out. wg0 is up');
-  assert.equal(dash.vpnResult({ ok: false, error: 'It timed out.', status: null }).text, 'Not switched: It timed out.');
-  assert.equal(dash.vpnResult({ error: 'A switch is already under way.' }).text, 'Not switched: A switch is already under way.');
-  assert.equal(dash.vpnResult(null).text, 'Not switched: the console did not answer.');
-  assert.equal(dash.vpnResult({}).failed, true);
+  assert.deepEqual(dash.vpnResult({ ok: true, from: 'us-chi', to: '203.0.113.237', name: 'us-lax' }, 200), { text: 'Now on us-lax · 203.0.113.237', failed: false, unknown: false });
+  assert.equal(dash.vpnResult({ ok: true, to: '1.2.3.4', name: 'us-lax', note: 'The IP did not change.' }, 200).text, 'Now on us-lax · 1.2.3.4 The IP did not change.');
+  assert.equal(dash.vpnResult({ ok: true, name: 'us-lax' }, 200).text, 'Now on us-lax');
+  assert.deepEqual(dash.vpnResult({ ok: true, unchanged: true, name: 'us-chi' }, 200), { text: 'Already on us-chi', failed: false, unknown: false });
+  // A failure the script reported, and a refused request: not switched.
+  assert.deepEqual(dash.vpnResult({ ok: false, error: 'no connectivity through us-dal' }, 200), { text: 'Not switched: no connectivity through us-dal', failed: true, unknown: false });
+  assert.equal(dash.vpnResult({ error: 'Pi has no VPN server by that name.' }, 400).text, 'Not switched: Pi has no VPN server by that name.');
+  assert.equal(dash.vpnResult({ error: 'A switch is already under way.' }, 409).text, 'Not switched: A switch is already under way.');
+  assert.equal(dash.vpnResult(null, 403).text, 'Not switched: the console answered 403.');
+  assert.equal(dash.vpnResult(null, 502).failed, true);
+  // No answer at all, a timeout, or an exit 0 that said nothing readable: the switch may have happened.
+  const check = ' Check the server shown here once it refreshes.';
+  assert.deepEqual(dash.vpnResult(null, null), { text: `Outcome unknown: the console did not answer.${check}`, failed: false, unknown: true });
+  assert.equal(dash.vpnResult(null, 200).text, `Outcome unknown: the console's answer could not be read.${check}`);
+  const lost = { ok: false, unknown: true, error: 'The switch did not finish in time. Its outcome is unknown.' };
+  assert.equal(dash.vpnResult({ ...lost, status: 'egress IP: 1.2.3.4' }, 200).text, `Outcome unknown: ${lost.error} egress IP: 1.2.3.4${check}`);
+  assert.equal(dash.vpnResult({ ...lost, status: null }, 200).text, `Outcome unknown: ${lost.error} The machine did not answer a status check either.${check}`);
+  assert.deepEqual(dash.vpnResult({ ok: false, unknown: true, error: 'The switch ended without saying which server it is on.' }, 200),
+    { text: `Outcome unknown: The switch ended without saying which server it is on.${check}`, failed: false, unknown: true });
 });
 
 test('dash: the VPN list offers every server but the active one', () => {
@@ -1319,4 +1331,19 @@ test('dash: the VPN list offers every server but the active one', () => {
   assert.deepEqual(dash.vpnChoices({ servers: ['a', 'b'], active: null }), ['a', 'b']);
   assert.deepEqual(dash.vpnChoices({ servers: ['a'], active: 'a' }), []);
   assert.deepEqual(dash.vpnChoices(null), []);
+});
+
+test('dash: after a switch the row shows the new server and exit IP at once', () => {
+  const info = { servers: ['ca-van', 'us-chi'], active: 'ca-van', ip: '198.51.100.169' };
+  assert.deepEqual(dash.vpnAfterSwitch(info, { ok: true, from: '198.51.100.169', to: '203.0.113.237', name: 'us-chi', note: '' }),
+    { servers: ['ca-van', 'us-chi'], active: 'us-chi', ip: '203.0.113.237' });
+  assert.deepEqual(dash.vpnAfterSwitch(info, { ok: true, unchanged: true, name: 'ca-van' }), info);
+  // Where it went but not its IP: the old IP is not shown beside the new server.
+  assert.deepEqual(dash.vpnAfterSwitch(info, { ok: true, name: 'us-chi' }), { ...info, active: 'us-chi', ip: null });
+  // Anything but a success leaves the row as it was, until it refreshes.
+  for (const answer of [null, { ok: false, error: 'x' }, { ok: false, unknown: true, error: 'x', status: null }]) {
+    assert.equal(dash.vpnAfterSwitch(info, answer), info);
+  }
+  assert.deepEqual(dash.vpnAfterSwitch({ error: 'list not read' }, { ok: true, name: 'us-chi' }), { error: 'list not read' });
+  assert.equal(dash.vpnAfterSwitch(null, { ok: true, name: 'us-chi' }), null);
 });
