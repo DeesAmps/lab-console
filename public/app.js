@@ -1,14 +1,12 @@
-// Lab console page: one terminal per tab, a dot per machine, the endpoint's pause/resume control,
-// and copy and paste that cannot run a command by accident.
+// Lab console page: a fixed Dashboard tab, then one terminal per tab with a dot per machine,
+// and copy and paste that cannot run a command by accident. The Dashboard's contents are drawn
+// by dashboard.js through the LabConsole object made at the end.
 (() => {
   const tabsEl = document.getElementById('tabs');
   const panesEl = document.getElementById('terminals');
   const newButton = document.getElementById('new-button');
   const newMenu = document.getElementById('new-menu');
-  const epEl = document.getElementById('endpoint');
-  const epDot = document.getElementById('endpoint-dot');
-  const epText = document.getElementById('endpoint-text');
-  const epButton = document.getElementById('endpoint-button');
+  const dashPane = document.getElementById('dashboard');
   const pasteDialog = document.getElementById('paste-dialog');
   const toastEl = document.getElementById('toast');
   const { cleanPaste, pasteWarning, pastePreview } = LabPaste;
@@ -17,6 +15,7 @@
   let hosts = [];
   let active = null;
   let counter = 0;
+  const showListeners = [];
 
   const theme = { background: '#101216', foreground: '#d7dae0', cursor: '#7aa2f7', selectionBackground: '#2f3b55' };
 
@@ -107,28 +106,28 @@
     }
   }
 
+  // The Dashboard is the first tab and cannot be closed; select(null) shows it.
+  const dashTab = el('button', { className: 'tab', type: 'button', role: 'tab', id: 'dashboard-tab', textContent: 'Dashboard' });
+  dashTab.setAttribute('aria-controls', 'dashboard');
+  dashTab.addEventListener('click', () => select(null));
+  tabsEl.append(dashTab);
+
   function select(session) {
+    const wasDashboard = !active;
     active = session;
     for (const s of sessions) {
       const on = s === session;
       s.tab.setAttribute('aria-selected', String(on));
       s.pane.hidden = !on;
     }
+    dashTab.setAttribute('aria-selected', String(!session));
+    dashPane.hidden = Boolean(session);
     if (session) {
       session.fit.fit();
       session.term.focus();
     }
-    showEmpty();
     syncFiles();
-  }
-
-  function showEmpty() {
-    let empty = panesEl.querySelector('.empty');
-    if (sessions.length === 0 && !empty) {
-      panesEl.append(el('div', { className: 'empty', textContent: 'No sessions open. Use + to start one.' }));
-    } else if (sessions.length > 0 && empty) {
-      empty.remove();
-    }
+    if (wasDashboard !== !session) for (const fn of showListeners) fn(!session);
   }
 
   function closeSession(session) {
@@ -139,7 +138,6 @@
     session.pane.remove();
     sessions.splice(sessions.indexOf(session), 1);
     if (active === session) select(sessions[sessions.length - 1] ?? null);
-    showEmpty();
   }
 
   function open(host) {
@@ -394,21 +392,6 @@
     newButton.setAttribute('aria-expanded', String(show));
   }
 
-  function renderEndpoint(ep) {
-    epEl.hidden = !ep;
-    if (!ep) return;
-    const price = ep.pricePerHour ? ` · $${ep.pricePerHour.toFixed(2)}/h` : '';
-    const waiting = ['initializing', 'pending', 'updating'].includes(ep.state);
-    epDot.className = `dot ${ep.state === 'running' ? 'up' : waiting ? 'wait' : ''}`;
-    epText.textContent = `${ep.name}: ${ep.state}${ep.billing ? price : ''}`;
-    epText.title = ep.message || '';
-    const action = ep.state === 'paused' || ep.state === 'scaledToZero' ? 'resume' : ep.billing ? 'pause' : null;
-    epButton.hidden = !action;
-    epButton.disabled = false;
-    epButton.textContent = action === 'resume' ? 'Resume' : 'Pause';
-    epButton.dataset.action = action ?? '';
-  }
-
   async function refresh() {
     try {
       const res = await fetch('/api/state');
@@ -416,36 +399,40 @@
       const state = await res.json();
       hosts = state.hosts;
       renderMenu();
-      renderEndpoint(state.endpoint);
     } catch {
       // The console was closed; the terminals already say so.
     }
   }
-
-  epButton.addEventListener('click', async () => {
-    const action = epButton.dataset.action;
-    if (!action) return;
-    epButton.disabled = true;
-    try {
-      const res = await fetch(`/api/endpoint/${action}`, { method: 'POST' });
-      const body = await res.json();
-      if (res.ok) renderEndpoint(body);
-      else epText.textContent = `Could not ${action}: ${body.error}`;
-    } finally {
-      setTimeout(refresh, 3000);
-    }
-  });
 
   newButton.addEventListener('click', () => toggleMenu());
   document.addEventListener('click', (e) => !e.target.closest('#new') && toggleMenu(false));
   document.addEventListener('keydown', (e) => e.key === 'Escape' && toggleMenu(false));
   window.addEventListener('resize', () => active?.fit.fit());
 
-  // Start with one session per machine that is up.
-  refresh().then(() => {
-    for (const host of hosts) if (host.up) open(host);
-    if (sessions.length) select(sessions[0]);
-    showEmpty();
-  });
+  /** Selects the machine's existing terminal tab, or opens one. */
+  function openTerminal(hostId) {
+    const existing = sessions.find((s) => s.host.id === hostId);
+    if (existing) return select(existing);
+    const host = hosts.find((h) => h.id === hostId);
+    if (host) open(host);
+  }
+
+  /** Shows the machine's terminal, as openTerminal does, with the Files panel open beside it. */
+  function openFiles(hostId) {
+    openTerminal(hostId);
+    if (active?.host.id === hostId) toggleFiles(true);
+  }
+
+  /** Calls fn(visible) now, and again whenever the Dashboard is shown or hidden. */
+  function onShow(fn) {
+    showListeners.push(fn);
+    fn(!active);
+  }
+
+  window.LabConsole = { el, toast, hosts: () => hosts, openTerminal, openFiles, onShow };
+
+  // The page starts on the Dashboard; terminals are opened from + or from a machine's card.
+  select(null);
+  refresh();
   setInterval(refresh, 15000);
 })();

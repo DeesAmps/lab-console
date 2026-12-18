@@ -1,7 +1,7 @@
 {
   "name": "lab-console",
   "version": "0.1.0",
-  "description": "A small local web console: SSH terminals for your machines in browser tabs, plus pause and resume for a Hugging Face Inference Endpoint.",
+  "description": "A small local web console: SSH terminals for your machines in browser tabs, and a Dashboard to start and pause your Hugging Face Inference Endpoints with what they cost.",
   "private": true,
   "type": "module",
   "engines": { "node": ">=22" },

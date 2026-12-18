@@ -394,3 +394,54 @@ test('paste: the preview is cut to a readable size', () => {
   assert.match(preview, /… 8 more lines$/);
   assert.equal(pastePreview('y'.repeat(300)).length, 161);
 });
+
+const { endpointView, spending, startQuestion, minutes } = createRequire(import.meta.url)('../public/dash.cjs');
+
+const MIN = 60000;
+const ep = (state, more = {}) => ({ name: 'big', label: 'Big model', namespace: 'me', state, message: '', billing: ['running', 'initializing', 'pending', 'updating'].includes(state), pricePerHour: 11, discovered: false, stale: false, since: 0, actionable: true, ...more });
+
+test('dash: minutes in plain words', () => {
+  assert.equal(minutes(0), 'under a minute');
+  assert.equal(minutes(59999), 'under a minute');
+  assert.equal(minutes(MIN), '1 min');
+  assert.equal(minutes(6 * MIN), '6 min');
+  assert.equal(minutes(65 * MIN), '1 h 5 min');
+});
+
+test('dash: each endpoint state has its badge, detail and button', () => {
+  const now = 6 * MIN + 5000;
+  const view = (state, more) => endpointView(ep(state, more), now);
+  assert.deepEqual(view('running'), { badge: 'ready', tone: 'ok', detail: '', price: '$11.00/h', action: 'pause', button: 'Pause' });
+  for (const state of ['initializing', 'pending', 'updating']) {
+    assert.deepEqual(view(state), { badge: 'initializing', tone: 'wait', detail: '6 min', price: '$11.00/h', action: 'pause', button: 'Pause' }, state);
+  }
+  assert.deepEqual(view('paused'), { badge: 'paused', tone: 'idle', detail: '', price: '$11.00/h', action: 'resume', button: 'Start · $11.00/h' });
+  assert.deepEqual(view('paused', { pricePerHour: null }), { badge: 'paused', tone: 'idle', detail: '', price: 'price not set', action: 'resume', button: 'Start' });
+  assert.deepEqual(view('scaledToZero'), { badge: 'asleep', tone: 'idle', detail: 'wakes on the next request', price: '$11.00/h', action: 'pause', button: 'Pause' });
+  assert.deepEqual(view('failed', { message: 'out of memory' }), { badge: 'failed', tone: 'bad', detail: 'out of memory', price: '$11.00/h', action: null, button: '' });
+  assert.deepEqual(view('offline', { message: 'not found in this account' }), { badge: 'offline', tone: 'bad', detail: 'not found in this account', price: '$11.00/h', action: null, button: '' });
+  assert.deepEqual(view('somethingNew', { message: 'odd' }), { badge: 'offline', tone: 'bad', detail: 'odd', price: '$11.00/h', action: null, button: '' });
+});
+
+test('dash: a row that cannot be acted on has no button', () => {
+  for (const state of ['running', 'initializing', 'paused', 'scaledToZero']) {
+    const view = endpointView(ep(state, { actionable: false }), 0);
+    assert.equal(view.action, null, state);
+    assert.equal(view.button, '', state);
+  }
+  assert.equal(endpointView(ep('running', { pricePerHour: 2.5 }), 0).price, '$2.50/h');
+});
+
+test('dash: Start asks with the price, or says the price is not known', () => {
+  assert.equal(startQuestion(ep('paused')), 'Start Big model? It costs $11.00 an hour until you pause it.');
+  assert.equal(startQuestion(ep('paused', { pricePerHour: null })), 'Start Big model? Its price is not known here: check it on Hugging Face first.');
+});
+
+test('dash: spending now adds the billing prices and marks unpriced ones', () => {
+  const small = (state, more) => ep(state, { name: 'small', pricePerHour: 2.5, ...more });
+  assert.deepEqual(spending([ep('running'), small('running'), ep('paused', { name: 'x' })]), { perHour: 13.5, unpriced: false, tone: 'ok', text: '$13.50/h' });
+  assert.deepEqual(spending([small('running'), ep('running', { pricePerHour: null })]), { perHour: 2.5, unpriced: true, tone: 'ok', text: '$2.50/h + unpriced' });
+  assert.deepEqual(spending([small('running'), ep('initializing')]), { perHour: 13.5, unpriced: false, tone: 'wait', text: '$13.50/h' });
+  assert.deepEqual(spending([ep('paused'), small('scaledToZero'), ep('offline', { name: 'y', billing: false })]), { perHour: 0, unpriced: false, tone: 'idle', text: 'endpoints idle' });
+  assert.deepEqual(spending([]), { perHour: 0, unpriced: false, tone: 'idle', text: 'endpoints idle' });
+});

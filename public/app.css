@@ -49,9 +49,11 @@ header {
 .dot.up { background: var(--up); }
 .dot.down { background: var(--down); }
 .dot.wait { background: var(--wait); }
+.dot.ok { background: var(--up); }
+.dot.bad { background: var(--down); }
 button { font: inherit; }
 #new { position: relative; display: flex; align-items: center; }
-#new-button, #endpoint-button, #new-menu button, #files-button, #files button {
+#new-button, #spend, #new-menu button, #files-button, #files button, #dashboard button {
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--bg);
@@ -59,7 +61,7 @@ button { font: inherit; }
   cursor: pointer;
 }
 #new-button { width: 28px; height: 28px; margin-bottom: 4px; }
-#new-button:hover, #endpoint-button:hover, #new-menu button:hover, #files-button:hover, #files button:hover { border-color: var(--accent); }
+#new-button:hover, #spend:hover, #new-menu button:hover, #files-button:hover, #files button:hover, #dashboard button:hover:enabled { border-color: var(--accent); }
 #new-menu {
   position: absolute;
   top: 34px;
@@ -75,16 +77,47 @@ button { font: inherit; }
 }
 #new-menu[hidden] { display: none; }
 #new-menu button { display: flex; align-items: center; gap: 8px; padding: 6px 12px; white-space: nowrap; text-align: left; }
-#endpoint { display: flex; align-items: center; gap: 8px; margin-left: auto; padding-bottom: 6px; color: var(--muted); white-space: nowrap; }
-#endpoint[hidden] { display: none; }
-#endpoint-button { padding: 4px 12px; }
-#endpoint-button:disabled { opacity: 0.5; cursor: default; }
+#spend { display: flex; align-items: center; gap: 8px; align-self: center; margin: 0 0 4px auto; padding: 3px 12px; white-space: nowrap; }
+#spend[hidden] { display: none; }
 #work { flex: 1; min-height: 0; display: flex; }
 main { flex: 1; min-width: 0; position: relative; }
 .pane { position: absolute; inset: 0; padding: 8px; }
 .pane[hidden] { display: none; }
 .pane .xterm { height: 100%; }
-.empty { display: grid; place-items: center; height: 100%; color: var(--muted); }
+#dashboard { display: flex; flex-direction: column; gap: 12px; padding: 16px; overflow-y: auto; }
+#dashboard[hidden] { display: none; }
+#machines:empty { display: none; }
+.card { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.card-head { display: flex; align-items: center; gap: 12px; padding: 10px 12px 8px 14px; border-bottom: 1px solid var(--line); }
+.card-head h2 { flex: 1; margin: 0; font-size: 14px; font-weight: 600; }
+#endpoints-total { color: var(--muted); white-space: nowrap; }
+#endpoints-total.ok { color: var(--up); }
+#endpoints-total.wait { color: var(--wait); }
+.card-head button { width: 28px; height: 28px; }
+#dashboard button:disabled { opacity: 0.5; cursor: default; }
+#endpoints-list { margin: 0; padding: 4px 0; list-style: none; }
+.ep-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) 7.5em minmax(0, 1fr) 7em 10em; /* the same widths in every row, so the columns line up */
+  align-items: center;
+  gap: 4px 14px;
+  padding: 6px 14px;
+}
+.ep-row + .ep-row { border-top: 1px solid var(--line); }
+.ep-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ep-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mark { padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-size: 11px; }
+.badge { justify-self: start; padding: 1px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; background: rgb(139 145 157 / 18%); color: var(--muted); }
+.badge.ok { background: rgb(111 207 127 / 16%); color: var(--up); }
+.badge.wait { background: rgb(229 192 123 / 16%); color: var(--wait); }
+.badge.bad { background: rgb(224 108 117 / 16%); color: var(--down); }
+.ep-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.ep-price { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+#dashboard .ep-action { justify-self: end; padding: 3px 12px; white-space: nowrap; }
+.ep-hint { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
+.ep-empty { padding: 8px 14px; color: var(--muted); }
+#endpoints-note { margin: 0; padding: 8px 14px; border-top: 1px solid var(--line); color: var(--down); }
+#endpoints-note[hidden] { display: none; }
 button:focus-visible, .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 dialog {
   width: min(720px, calc(100vw - 48px));

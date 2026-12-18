@@ -52,7 +52,7 @@ function request(port, { method = 'GET', path = '/', headers = {}, body } = {}) 
 
 test('nothing is served without the secret', async (t) => {
   const { port } = await start(t);
-  for (const path of ['/', '/app.js', '/api/state', '/vendor/xterm.js']) {
+  for (const path of ['/', '/app.js', '/dash.js', '/dashboard.js', '/api/state', '/vendor/xterm.js']) {
     assert.equal((await request(port, { path })).status, 403, path);
   }
   assert.equal((await request(port, { path: '/?k=wrong' })).status, 403);
@@ -72,7 +72,11 @@ test('with the cookie, the page and its state are served', async (t) => {
   const page = await request(port, { headers: cookie });
   assert.equal(page.status, 200);
   assert.match(page.body, /<title>Lab console<\/title>/);
-  assert.equal((await request(port, { path: '/vendor/xterm.js', headers: cookie })).status, 200);
+  for (const path of ['/vendor/xterm.js', '/dash.js', '/dashboard.js']) {
+    const file = await request(port, { path, headers: cookie });
+    assert.equal(file.status, 200, path);
+    assert.match(file.headers['content-type'], /^text\/javascript/, path);
+  }
   const state = JSON.parse((await request(port, { path: '/api/state', headers: cookie })).body);
   assert.deepEqual(state.hosts, [{ id: 'box', label: 'Box', up: false }]);
   assert.equal(state.endpoints[0].state, 'running');
