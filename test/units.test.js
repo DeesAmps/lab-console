@@ -892,11 +892,11 @@ test('remote: a real connection says why it failed, and never gives the first-co
   const printed = [];
   const fresh = new Remote(config, new HostKeys(path.join(dir, 'known.json')), undefined, { onNotice: (text) => printed.push(text) });
   const first = await refusal(fresh.exec('box', 'true'));
-  assert.match(first.message, /^Connection to Box failed: /);
+  assert.match(first.message, /^Connection to Box failed: /, `refused with: ${first.message}`);
   assert.doesNotMatch(first.message, /First connection/);
   assert.equal(fresh.problem('box'), first.message);
-  assert.equal(fresh.notice('box'), 'First connection to Box: its host key is now remembered.');
-  assert.deepEqual(printed, ['First connection to Box: its host key is now remembered.']);
+  assert.equal(fresh.notice('box'), 'First connection to Box: its host key is now remembered.', `refused with: ${first.message}`);
+  assert.deepEqual(printed, ['First connection to Box: its host key is now remembered.'], `refused with: ${first.message}`);
   fresh.close();
 
   // A different host key than the one remembered: refused, with the explanation as the reason.
