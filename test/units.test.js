@@ -9,7 +9,7 @@ import { Endpoint, Endpoints } from '../lib/endpoint.js';
 import { Files, freeName, inside, localName } from '../lib/files.js';
 import { HostKeys, fingerprint } from '../lib/hostkeys.js';
 import { Monitor, SAMPLE_COMMAND, figures, parseSample } from '../lib/monitor.js';
-import { Remote } from '../lib/remote.js';
+import { Remote, defaultConnect } from '../lib/remote.js';
 import { Vpn, parseList, parseRotate, rotateCommand } from '../lib/vpn.js';
 import { EventEmitter } from 'node:events';
 
@@ -874,30 +874,109 @@ test('remote: the last connection error and a first-connection notice are kept a
   remote.close();
 });
 
-test('remote: a real connection says why it failed, and never gives the first-connection note as the reason', async (t) => {
+test('remote: connect keeps the first-connection note apart from why it failed (no sockets)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'labc-'));
+  const keyFile = path.join(dir, 'id');
+  fs.writeFileSync(keyFile, 'not a real key');
+  const host = { id: 'box', label: 'Box', host: '192.0.2.1', port: 22, username: 'me', keyFile };
+  const keys = new HostKeys(path.join(dir, 'known.json'));
+  /** A client that offers `key` to the host-key check as soon as it connects, then does what `then` says. */
+  const fakeSsh = (key, then) => () => {
+    const client = new EventEmitter();
+    client.ended = false;
+    client.end = () => (client.ended = true);
+    client.connect = (options) => {
+      assert.equal(options.privateKey.toString(), 'not a real key');
+      client.accepted = options.hostVerifier(Buffer.from(key));
+      setImmediate(() => then(client));
+    };
+    return client;
+  };
+  const authFails = (client) => {
+    client.emit('error', new Error('All configured authentication methods failed'));
+    client.emit('close');
+  };
+
+  // A new key, then a refused login: the note is a notice, the reason is the login.
+  const notes = [];
+  const first = await refusal(defaultConnect(host, keys, (text) => notes.push(text), fakeSsh('key-one', authFails)));
+  assert.equal(first.message, 'Connection to Box failed: All configured authentication methods failed');
+  assert.deepEqual(notes, ['First connection to Box: its host key is now remembered.']);
+
+  // A new key, then the connection closes with no error: still not the note.
+  const other = new HostKeys(path.join(dir, 'other.json'));
+  const closed = await refusal(defaultConnect(host, other, (text) => notes.push(text), fakeSsh('key-one', (c) => c.emit('close'))));
+  assert.equal(closed.message, 'The connection to Box closed.');
+  assert.equal(notes.length, 2);
+
+  // A changed key: refused, and the explanation is the reason, whatever error follows; no notice.
+  notes.length = 0;
+  let seen = null;
+  const changed = await refusal(defaultConnect(host, keys, (text) => notes.push(text), (...args) => {
+    seen = fakeSsh('key-two', (c) => {
+      c.emit('error', new Error('Handshake failed: host verification failed'));
+      c.emit('close');
+    })(...args);
+    return seen;
+  }));
+  assert.equal(seen.accepted, false);
+  assert.match(changed.message, /^Box presented a different host key than before\. Refusing to connect\./);
+  assert.deepEqual(notes, []);
+  assert.equal(seen.ended, true);
+
+  // A known key and a ready connection: the client itself, and nothing to say.
+  const ready = await defaultConnect(host, keys, (text) => notes.push(text), fakeSsh('key-one', (c) => c.emit('ready')));
+  assert.equal(ready.accepted, true);
+  assert.deepEqual(notes, []);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('remote: a real connection says why it failed, and never gives the first-connection note as the reason (smoke test)', async (t) => {
   const { Server, utils } = (await import('ssh2')).default;
+  const net = await import('node:net');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'labc-'));
   const keyFile = path.join(dir, 'id');
   fs.writeFileSync(keyFile, utils.generateKeyPairSync('ed25519').private);
-  // A local SSH server that refuses every login: nothing outside this computer is contacted.
-  const server = new Server({ hostKeys: [utils.generateKeyPairSync('ed25519').private] }, (client) => {
+  // A local SSH server that refuses every login: nothing outside this computer is contacted. Its sockets are kept
+  // so that each one is destroyed at the end.
+  const ssh = new Server({ hostKeys: [utils.generateKeyPairSync('ed25519').private] }, (client) => {
     client.on('authentication', (ctx) => ctx.reject());
     client.on('error', () => {});
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => server.close());
-  const config = { hosts: [{ id: 'box', label: 'Box', host: '127.0.0.1', port: server.address().port, username: 'me', keyFile }] };
+  const sockets = new Set();
+  const listener = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => {});
+    ssh.injectSocket(socket);
+  });
+  await new Promise((resolve) => listener.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => listener.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const config = { hosts: [{ id: 'box', label: 'Box', host: '127.0.0.1', port: listener.address().port, username: 'me', keyFile }] };
 
-  // First connection: the key is remembered and that is a notice; the reason is the refused login.
-  const printed = [];
-  const fresh = new Remote(config, new HostKeys(path.join(dir, 'known.json')), undefined, { onNotice: (text) => printed.push(text) });
-  const first = await refusal(fresh.exec('box', 'true'));
-  assert.match(first.message, /^Connection to Box failed: /, `refused with: ${first.message}`);
-  assert.doesNotMatch(first.message, /First connection/);
-  assert.equal(fresh.problem('box'), first.message);
-  assert.equal(fresh.notice('box'), 'First connection to Box: its host key is now remembered.', `refused with: ${first.message}`);
-  assert.deepEqual(printed, ['First connection to Box: its host key is now remembered.'], `refused with: ${first.message}`);
-  fresh.close();
+  // First connection: the key is remembered and that is a notice; the reason is the refused login. If the connection
+  // broke before the host key was even offered, that says nothing about the notes: it is tried once more.
+  let fresh;
+  let first;
+  let printed;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    printed = [];
+    fresh = new Remote(config, new HostKeys(path.join(dir, `known-${attempt}.json`)), undefined, { onNotice: (text) => printed.push(text) });
+    first = await refusal(fresh.exec('box', 'true'));
+    const broke = fresh.notice('box') === null && !/host key|authentication/i.test(first.message);
+    fresh.close();
+    if (!broke) break;
+  }
+  const why = `refused with: ${first.message}`;
+  assert.match(first.message, /^Connection to Box failed: /, why);
+  assert.doesNotMatch(first.message, /First connection/, why);
+  assert.equal(fresh.problem('box'), first.message, why);
+  assert.equal(fresh.notice('box'), 'First connection to Box: its host key is now remembered.', why);
+  assert.deepEqual(printed, ['First connection to Box: its host key is now remembered.'], why);
 
   // A different host key than the one remembered: refused, with the explanation as the reason.
   const known = path.join(dir, 'other.json');
