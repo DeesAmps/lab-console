@@ -48,11 +48,11 @@ export function reachable(host, port, timeoutMs = 1500) {
 // An endpoint name as Hugging Face allows them; anything else is refused before the registry is asked.
 const ENDPOINT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
-// What a machine looks like with no monitor to ask.
 // How a refused VPN request is answered; any other failure is 502.
 const VPN_STATUS = { busy: 409, 'bad-name': 400, 'no-vpn': 404, unknown: 404 };
 
-const NO_FIGURES ={ up: false, lastSeen: null, available: true, latest: null, history: { at: [], cpu: [], mem: [], down: [], up: [], gpus: [] } };
+// What a machine looks like with no monitor to ask.
+const NO_FIGURES = { up: false, lastSeen: null, available: true, latest: null, history: { at: [], cpu: [], mem: [], down: [], up: [], gpus: [] } };
 
 export function createApp(config, { secret = newSecret(), hostKeys, endpoints = null, files = new Files(config, hostKeys), reveal = openFolder, monitor = null, remote = null, vpn = null } = {}) {
   const port = config.port;

@@ -1032,6 +1032,11 @@ test('vpn: every rotate outcome is understood', () => {
     { ok: false, error: 'no connectivity through us-dal; going back to the previous server' });
   assert.deepEqual(parseRotate(1, '[!] us-phx.conf uses a different key pair\n'), { ok: false, error: 'us-phx.conf uses a different key pair' });
   assert.deepEqual(parseRotate(1, ''), { ok: false, error: 'The switch failed.' });
+  // Other output (wg-quick, the shell) never reaches the page; only [!] lines and "no such config" do.
+  assert.deepEqual(parseRotate(1, 'wg-quick: some internal detail\n'), { ok: false, error: 'The switch failed.' });
+  assert.deepEqual(parseRotate(1, 'no such config: zz\nbash: line 3: something\n'), { ok: false, error: 'no such config: zz' });
+  assert.deepEqual(parseRotate(1, 'no such config: ../etc\n'), { ok: false, error: 'The switch failed.' });
+  assert.deepEqual(parseRotate(1, `[!] ${'x'.repeat(300)}\n`), { ok: false, error: 'x'.repeat(200) });
   assert.deepEqual(parseRotate(1, '\n  \n'), { ok: false, error: 'The switch failed.' });
   // Exit 0 that says neither where it went nor that it stayed is not taken as a success.
   assert.equal(parseRotate(0, 'something else\n').ok, false);
@@ -1185,7 +1190,7 @@ test('vpn: one switch at a time, and the lock outlives a timeout', async () => {
   clock += 1;
   assert.equal((await vpn.rotate('pi')).ok, true);
 
-  // Lost again, but this time the command ends on the machine soon after: the lock goes with it.
+  // Lost again, and an end is seen soon after: that may be only this side closing the channel, so the hold stays.
   remote.onEnds.length = 0;
   remote.answers.rotate = async () => ({ code: null, stdout: '', ended: false });
   remote.answers.status = async () => ({ code: 1, stdout: 'wg0 is down\n', ended: true });
@@ -1194,8 +1199,11 @@ test('vpn: one switch at a time, and the lock outlives a timeout', async () => {
   assert.equal(lost.status, null);
   assert.equal((await refusal(vpn.rotate('pi'))).code, 'busy');
   remote.onEnds[0]();
-  remote.onEnds[0](); // a second call changes nothing
   remote.answers.rotate = vpnRemote().answers.rotate;
+  assert.equal((await refusal(vpn.rotate('pi'))).code, 'busy');
+  clock += 59_999;
+  assert.equal((await refusal(vpn.rotate('pi'))).code, 'busy');
+  clock += 1;
   assert.equal((await vpn.rotate('pi')).ok, true);
 
   // A late end from an old switch does not free the lock of a newer one.
@@ -1218,6 +1226,31 @@ test('vpn: one switch at a time, and the lock outlives a timeout', async () => {
   remote.answers.rotate = async () => { throw new Error('Pi could not be reached; the next try is in 5 s.'); };
   assert.match((await refusal(vpn.rotate('pi'))).message, /could not be reached/);
   remote.answers.rotate = vpnRemote().answers.rotate;
+  assert.equal((await vpn.rotate('pi')).ok, true);
+});
+
+test('vpn: an end seen while status runs after a lost switch does not free the lock', async () => {
+  let clock = 5_000_000;
+  const remote = vpnRemote();
+  const vpn = new Vpn(VPN_CONFIG, remote, { now: () => clock });
+  // As on a dropped connection: the exec is answered as not finished, then the channel closes while status runs.
+  remote.answers.rotate = async () => ({ code: null, stdout: '[*] wg0: switching\n', ended: false });
+  remote.answers.status = async () => {
+    remote.onEnds.at(-1)();
+    clock += 5_000;
+    return { code: 0, stdout: '[*] egress IP: 198.51.100.169\n', ended: true };
+  };
+  const result = await vpn.rotate('pi', 'us-chi');
+  assert.deepEqual(result, { ok: false, error: 'The switch did not finish in time. Its outcome is unknown.', status: 'egress IP: 198.51.100.169' });
+  remote.answers.rotate = vpnRemote().answers.rotate;
+  const before = remote.commands.length;
+  assert.equal((await refusal(vpn.rotate('pi'))).code, 'busy');
+  assert.equal((await refusal(vpn.rotate('pi', 'us-chi'))).code, 'busy');
+  assert.equal(remote.commands.length, before);
+  // The 60 s run from when rotate returned, after status.
+  clock += 59_999;
+  assert.equal((await refusal(vpn.rotate('pi'))).code, 'busy');
+  clock += 1;
   assert.equal((await vpn.rotate('pi')).ok, true);
 });
 
