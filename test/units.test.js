@@ -486,7 +486,7 @@ test('monitor: history is capped and an unreachable machine is marked down', asy
   const remote = fakeRemote();
   let clock = 0;
   const monitor = new Monitor({ hosts: [{ id: 'box', label: 'Box' }] }, remote, { keep: 120, now: () => clock });
-  assert.deepEqual(monitor.snapshot().box, { up: false, lastSeen: null, available: true, latest: null, history: { at: [], cpu: [], mem: [], down: [], up: [], gpus: [] } });
+  assert.deepEqual(monitor.snapshot().box, { up: false, reason: null, notice: null, lastSeen: null, available: true, latest: null, history: { at: [], cpu: [], mem: [], down: [], up: [], gpus: [] } });
   for (let i = 0; i < 125; i++) {
     clock += 5000;
     await monitor.tick();
@@ -822,6 +822,111 @@ test('remote: output is capped at 1 MiB, and an unknown machine is refused', asy
   assert.equal(result.ended, true);
   await assert.rejects(remote.exec('nope', 'true', { timeoutMs: 1000 }), /No such machine/);
   remote.close();
+});
+
+test('remote: the last connection error and a first-connection notice are kept apart, per machine', async () => {
+  let fail = true;
+  const printed = [];
+  const remote = new Remote(remoteConfig, null, async (host, hostKeys, notice) => {
+    notice(`First connection to ${host.label}: its host key is now remembered.`);
+    if (fail) throw new Error('Connection to Box failed: All configured authentication methods failed');
+    const client = fakeClient();
+    answers(client, finishes('ok'));
+    return client;
+  }, { onNotice: (text) => printed.push(text) });
+  assert.equal(remote.problem('box'), null);
+  assert.equal(remote.notice('box'), null);
+  await assert.rejects(remote.exec('box', 'true'), /authentication methods failed/);
+  assert.equal(remote.problem('box'), 'Connection to Box failed: All configured authentication methods failed');
+  assert.equal(remote.notice('box'), 'First connection to Box: its host key is now remembered.');
+  // While waiting to try again the reason stays the real one, not "the next try is in 5 s".
+  await assert.rejects(remote.exec('box', 'true'), /next try/);
+  assert.equal(remote.problem('box'), 'Connection to Box failed: All configured authentication methods failed');
+  remote.waits.clear();
+  fail = false;
+  assert.equal((await remote.exec('box', 'true')).stdout, 'ok');
+  assert.equal(remote.problem('box'), null);
+  // Printed once, though it was said twice.
+  assert.deepEqual(printed, ['First connection to Box: its host key is now remembered.']);
+  assert.equal(remote.problem('nope'), null);
+  remote.close();
+});
+
+test('remote: a real connection says why it failed, and never gives the first-connection note as the reason', async (t) => {
+  const { Server, utils } = (await import('ssh2')).default;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'labc-'));
+  const keyFile = path.join(dir, 'id');
+  fs.writeFileSync(keyFile, utils.generateKeyPairSync('ed25519').private);
+  // A local SSH server that refuses every login: nothing outside this computer is contacted.
+  const server = new Server({ hostKeys: [utils.generateKeyPairSync('ed25519').private] }, (client) => {
+    client.on('authentication', (ctx) => ctx.reject());
+    client.on('error', () => {});
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const config = { hosts: [{ id: 'box', label: 'Box', host: '127.0.0.1', port: server.address().port, username: 'me', keyFile }] };
+
+  // First connection: the key is remembered and that is a notice; the reason is the refused login.
+  const printed = [];
+  const fresh = new Remote(config, new HostKeys(path.join(dir, 'known.json')), undefined, { onNotice: (text) => printed.push(text) });
+  const first = await refusal(fresh.exec('box', 'true'));
+  assert.match(first.message, /^Connection to Box failed: /);
+  assert.doesNotMatch(first.message, /First connection/);
+  assert.equal(fresh.problem('box'), first.message);
+  assert.equal(fresh.notice('box'), 'First connection to Box: its host key is now remembered.');
+  assert.deepEqual(printed, ['First connection to Box: its host key is now remembered.']);
+  fresh.close();
+
+  // A different host key than the one remembered: refused, with the explanation as the reason.
+  const known = path.join(dir, 'other.json');
+  fs.writeFileSync(known, JSON.stringify({ box: 'SHA256:somethingelse' }));
+  const changed = new Remote(config, new HostKeys(known));
+  assert.match((await refusal(changed.exec('box', 'true'))).message, /Box presented a different host key than before/);
+  assert.match(changed.problem('box'), /different host key/);
+  assert.equal(changed.notice('box'), null);
+  changed.close();
+
+  // A key file that cannot be read.
+  const nokey = new Remote({ hosts: [{ ...config.hosts[0], keyFile: path.join(dir, 'missing') }] }, null);
+  await assert.rejects(nokey.exec('box', 'true'), /^Error: The key file for Box could not be read\.$/);
+  assert.equal(nokey.problem('box'), 'The key file for Box could not be read.');
+  nokey.close();
+});
+
+test('monitor: a machine that is not reachable says why, and a first-connection notice shows for 60 s', async () => {
+  const remote = fakeRemote();
+  let clock = 1000;
+  remote.problem = () => remote.problemText ?? null;
+  remote.notice = () => remote.noticeText ?? null;
+  const monitor = new Monitor({ hosts: [{ id: 'box', label: 'Box' }] }, remote, { now: () => clock });
+  remote.answer = async () => { throw new Error('Box could not be reached; the next try is in 5 s.'); };
+  remote.problemText = 'Box presented a different host key than before. Refusing to connect.';
+  await monitor.tick();
+  assert.equal(monitor.snapshot().box.up, false);
+  assert.equal(monitor.snapshot().box.reason, 'Box presented a different host key than before. Refusing to connect.');
+  // A remote that keeps no reason: the error itself.
+  remote.problemText = null;
+  await monitor.tick();
+  assert.equal(monitor.snapshot().box.reason, 'Box could not be reached; the next try is in 5 s.');
+
+  remote.answer = async () => ({ code: 0, stdout: WITH_GPU, ended: true });
+  remote.noticeText = 'First connection to Box: its host key is now remembered.';
+  await monitor.tick();
+  let box = monitor.snapshot().box;
+  assert.equal(box.up, true);
+  assert.equal(box.reason, null);
+  assert.equal(box.notice, 'First connection to Box: its host key is now remembered.');
+  clock += 59_999;
+  assert.equal(monitor.snapshot().box.notice, 'First connection to Box: its host key is now remembered.');
+  clock += 1;
+  assert.equal(monitor.snapshot().box.notice, null);
+
+  // Down after 3 misses on an open connection.
+  remote.answer = async () => ({ code: null, stdout: '', ended: false });
+  for (let i = 0; i < 3; i++) await monitor.tick();
+  box = monitor.snapshot().box;
+  assert.equal(box.up, false);
+  assert.equal(box.reason, 'The last 3 samples did not arrive in time.');
 });
 
 import { createRequire } from 'node:module';
@@ -1366,4 +1471,11 @@ test('dash: after a switch the row shows the new server and exit IP at once', ()
 test('dash: a poll that fails says why: an old page, or a console that is not answering', () => {
   assert.equal(dash.pollTrouble(403), 'This page is from an earlier run. Open the new link the console printed.');
   for (const status of [null, 500, 502]) assert.equal(dash.pollTrouble(status), 'The console is not answering. The states shown may be old.', String(status));
+});
+
+test('dash: a machine that is not reachable says why, and when it was last seen', () => {
+  assert.equal(dash.notReachable(null, null), 'not reachable');
+  assert.equal(dash.notReachable('The key file for Box could not be read.', null), 'not reachable: The key file for Box could not be read.');
+  assert.equal(dash.notReachable('Connection to Box failed: timed out', '10:12'), 'not reachable: Connection to Box failed: timed out · last seen 10:12');
+  assert.equal(dash.notReachable(null, '10:12'), 'not reachable · last seen 10:12');
 });

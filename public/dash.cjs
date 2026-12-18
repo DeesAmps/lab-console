@@ -117,6 +117,11 @@
     return runs.map((r) => r.join(' '));
   }
 
+  /** What a card says for a machine that is not reachable: why, if known, and when it was last seen, if ever. */
+  function notReachable(reason, lastSeen) {
+    return `not reachable${reason ? `: ${reason}` : ''}${lastSeen ? ` · last seen ${lastSeen}` : ''}`;
+  }
+
   const HOT = { cpu: 90, mem: 90, disk: 90, gpumem: 90, temp: 85 };
 
   /** True when a figure should be drawn in the warning colour. */
@@ -169,7 +174,7 @@
     return servers.filter((name) => name !== info.active);
   }
 
-  const api = { endpointView, spending, startQuestion, pollTrouble, minutes, bytes, rate, percent, uptime, sparkPoints, hot, vpnQuestion, vpnResult, vpnAfterSwitch, vpnChoices };
+  const api = { endpointView, spending, startQuestion, pollTrouble, minutes, bytes, rate, percent, uptime, sparkPoints, notReachable, hot, vpnQuestion, vpnResult, vpnAfterSwitch, vpnChoices };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.LabDash = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -156,7 +156,7 @@
 // A card whose machine has a VPN script also gets a VPN row, asked for when the Dashboard is shown and every 60 s. ----
 (() => {
   const { el } = LabConsole;
-  const { bytes, rate, percent, uptime, sparkPoints, hot, pollTrouble, vpnQuestion, vpnResult, vpnAfterSwitch, vpnChoices } = LabDash;
+  const { bytes, rate, percent, uptime, sparkPoints, notReachable, hot, pollTrouble, vpnQuestion, vpnResult, vpnAfterSwitch, vpnChoices } = LabDash;
   const container = document.getElementById('machines');
   const SVG = 'http://www.w3.org/2000/svg';
   const EVERY = 5000;
@@ -245,7 +245,7 @@
 
   /** What the card says in place of figures, or null when it has figures to show. */
   function noFigures(m) {
-    if (!m.up) return m.lastSeen ? `not reachable · last seen ${seen(m.lastSeen)}` : 'not reachable';
+    if (!m.up) return notReachable(m.reason, m.lastSeen ? seen(m.lastSeen) : null);
     if (!m.available) return 'figures are not available for this machine';
     if (!m.latest) return 'waiting for figures…';
     return null;
@@ -403,7 +403,8 @@
       card.classList.toggle('off', !m.up);
       dot.className = `dot ${m.up ? 'up' : 'down'}`;
       dot.title = m.up ? 'reachable' : 'not reachable';
-      body.replaceChildren(...(note ? [el('p', { className: 'm-note', textContent: note })] : figureRows(m)));
+      const notice = m.up && m.notice ? [el('p', { className: 'm-notice', textContent: m.notice })] : [];
+      body.replaceChildren(...notice, ...(note ? [el('p', { className: 'm-note', textContent: note })] : figureRows(m)));
     }
     container.classList.remove('stale');
   }

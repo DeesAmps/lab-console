@@ -109,7 +109,8 @@ main { flex: 1; min-width: 0; position: relative; }
 .spark .line.second { stroke: var(--muted); }
 .spark circle.line.second { fill: var(--muted); }
 .m-foot { padding: 6px 0 2px; color: var(--muted); }
-.m-note { margin: 4px 0 6px; color: var(--muted); }
+.m-note { margin: 4px 0 6px; color: var(--muted); overflow-wrap: anywhere; }
+.m-notice { margin: 2px 0 4px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .m-vpn { padding: 0 14px; }
 .m-vpn:empty { display: none; }
 .m-vpn { padding-top: 6px; border-top: 1px solid var(--line); }

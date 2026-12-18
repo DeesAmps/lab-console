@@ -178,6 +178,8 @@ test('metrics without a monitor: every machine is down with no figures', async (
   assert.equal(box.up, false);
   assert.equal(box.latest, null);
   assert.equal(box.lastSeen, null);
+  assert.equal(box.reason, null);
+  assert.equal(box.notice, null);
   assert.deepEqual(box.history.cpu, []);
 });
 

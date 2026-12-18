@@ -52,7 +52,7 @@ const ENDPOINT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const VPN_STATUS = { busy: 409, 'bad-name': 400, 'no-vpn': 404, unknown: 404 };
 
 // What a machine looks like with no monitor to ask.
-const NO_FIGURES = { up: false, lastSeen: null, available: true, latest: null, history: { at: [], cpu: [], mem: [], down: [], up: [], gpus: [] } };
+const NO_FIGURES = { up: false, reason: null, notice: null, lastSeen: null, available: true, latest: null, history: { at: [], cpu: [], mem: [], down: [], up: [], gpus: [] } };
 
 export function createApp(config, { secret = newSecret(), hostKeys, endpoints = null, files = new Files(config, hostKeys), reveal = openFolder, monitor = null, remote = null, vpn = null } = {}) {
   const port = config.port;
@@ -318,7 +318,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.exit(1);
   }
   const hostKeys = new HostKeys(path.join(ROOT, 'known-hosts.json'));
-  const remote = new Remote(config, hostKeys);
+  // A machine's first-connection note is printed here once, so it shows in the window that started the console.
+  const remote = new Remote(config, hostKeys, undefined, { onNotice: (text) => console.log(text) });
   const monitor = new Monitor(config, remote);
   const app = createApp(config, { hostKeys, endpoints: new Endpoints(config), monitor, remote, vpn: new Vpn(config, remote) });
   app.server.listen(config.port, '127.0.0.1', () => {
