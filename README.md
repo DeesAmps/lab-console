@@ -96,7 +96,9 @@ be started and paused like the others; their price is not known until you add th
 - **Start always asks first,** with the price per hour, or a warning when the price is
   not known. Cancel has the focus, so a stray Enter starts nothing. Pause does not ask.
 - **Spending now** adds the prices of the endpoints that are billing. An unpriced one
-  that is billing adds `+ unpriced`.
+  that is billing adds `+ unpriced`. When a state could not be read (an offline or stale
+  row, or the console not answering) it says `endpoints: status unknown`, or `+ unknown`
+  after the sum, in red.
 - States are read every 15 seconds, every 5 while one is initializing; `⟳` asks
   Hugging Face again at once. A **stale** mark means the last list call failed and the
   row shows the last known state.
@@ -109,7 +111,13 @@ server it is on now, its exit IP, a list of the other servers with **Switch**, a
 scans and sessions on that machine may see them drop. Cancel has the focus, so Enter
 does not go ahead. While it runs the row says `switching…` and its buttons are greyed;
 a few seconds later it says `Now on us-lax · 203.0.113.237` (or `Already on us-chi`, or
-`Not switched:` and the reason). Open terminals stay connected.
+`Not switched:` and the reason the script gave). When the switch may have happened but
+its end was not seen (no answer within 60 s, or the console closed meanwhile), the row
+says `Outcome unknown:` and the reason; check the server shown once the row refreshes.
+After such a switch a new one is refused for a minute, and while one runs another is
+refused with `A switch is already under way.` Open terminals are expected to stay
+connected, because SSH from this computer uses the lab network, which the VPN does not
+carry; this has not been confirmed yet.
 
 The page can only switch from one server to another. It cannot turn the VPN off or on,
 and no command it runs stops the tunnel. The script writes what it did to
@@ -174,7 +182,7 @@ the same from a double-click.
 | `hosts[].host`, `port`, `username` | Where to connect. Port defaults to 22. |
 | `hosts[].keyFile` | Path to the private key for that machine. `~` is your home folder. |
 | `hosts[].vpn.script` | Optional. Full path, on that machine, of the VPN script (it must answer `list`, `ip`, `status` and `rotate`). Without it the machine has no VPN row; a switch needs the owner to add it for a machine. |
-| `endpoints[]` | Optional. `namespace`, `name`, `tokenFile` (a file holding a Hugging Face token), `pricePerHour` for display, and `label` (defaults to the name). The old single `endpoint` object is still accepted. |
+| `endpoints[]` | Optional. `namespace`, `name`, `tokenFile` (a file holding a Hugging Face token), `pricePerHour` for display, and `label` (defaults to the name). Each name is used once, whatever its namespace. The old single `endpoint` object is still accepted. |
 | `discoverEndpoints` | Optional, default `true`: also list the other endpoints in the configured namespaces. |
 
 `config.json` holds paths, not secrets, and is ignored by git all the same because it
@@ -189,13 +197,16 @@ The page is a shell on every configured machine, so access is deliberately narro
 - **A secret per run.** The printed link carries a random 256-bit secret. It is
   exchanged for an `HttpOnly`, `SameSite=Strict` cookie and dropped from the address bar.
   Without it nothing is served, not even the page's scripts.
-- **Same-page checks.** Terminal connections and the start and pause actions must come
-  from the page itself; requests from other sites open in the same browser are refused.
+- **Same-page checks.** Terminal connections, the start and pause actions and the VPN
+  switch must come from the page itself; requests from other sites open in the same
+  browser are refused.
 - **Host keys are pinned.** A machine's SSH host key is remembered on first connection
   (`known-hosts.json`). If it later changes, the connection is refused with an explanation.
 - **Copied files stay in one folder.** A file's name on the machine never decides where
   it is written here: it is reduced to a plain, Windows-safe name inside the downloads folder.
-- **Fixed commands only for the VPN.** A switch runs the configured script with a server name that matched `^[a-z0-9-]{1,32}$` and the script's own fresh list. Nothing typed on the page reaches a shell, and no command turns the VPN off or on.
+- **Fixed commands only for the VPN.** A switch runs the configured script with a server
+  name that matched `^[a-z0-9-]{1,32}$` and the script's own fresh list. Nothing typed on
+  the page reaches a shell, and no command turns the VPN off or on.
 - **Key-based login only.** There is no password prompt and nothing to store.
 
 Passphrase-protected keys are not supported yet. Anyone who can run programs as you on
