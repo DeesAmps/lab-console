@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -87,6 +88,43 @@ test('with the cookie, the page and its state are served', async (t) => {
   const state = JSON.parse((await request(port, { path: '/api/state', headers: cookie })).body);
   assert.deepEqual(state.hosts, [{ id: 'box', label: 'Box', up: false }]);
   assert.equal(state.endpoints[0].state, 'running');
+});
+
+test('a malformed path is answered 400 and the console goes on', async (t) => {
+  const { port } = await start(t);
+  for (const headers of [{}, cookie]) {
+    const res = await request(port, { path: '//a:b', headers });
+    assert.equal(res.status, 400);
+    assert.equal(res.body, 'Bad request');
+  }
+  assert.equal((await request(port, { headers: cookie })).status, 200);
+});
+
+test('a malformed path in a terminal request is answered 400 and the console goes on', async (t) => {
+  const { port } = await start(t);
+  const answer = await new Promise((resolve, reject) => {
+    const sock = net.connect(port, '127.0.0.1', () => {
+      sock.write(`GET //a:b HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+        'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n');
+    });
+    let text = '';
+    sock.on('data', (c) => (text += c));
+    sock.on('end', () => resolve(text));
+    sock.on('error', reject);
+  });
+  assert.match(answer, /^HTTP\/1\.1 400 Bad Request\r\n/);
+  assert.equal((await request(port, { headers: cookie })).status, 200);
+});
+
+test('an unexpected failure inside a route is answered 500, not left hanging', async (t) => {
+  const { port, endpoints } = await start(t);
+  endpoints.all = () => {
+    throw new TypeError('boom');
+  };
+  const res = await request(port, { path: '/api/state', headers: cookie });
+  assert.equal(res.status, 500);
+  assert.equal(res.body, 'Something went wrong.');
+  assert.equal((await request(port, { headers: cookie })).status, 200);
 });
 
 test('a request for another host name is refused even with the cookie', async (t) => {

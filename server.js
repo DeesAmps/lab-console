@@ -98,8 +98,28 @@ export function createApp(config, { secret = newSecret(), hostKeys, endpoints = 
     }
   }
 
+  /** The request's address, or null when it cannot be read (a path such as //a:b). */
+  function parse(req) {
+    try {
+      return new URL(req.url, `http://127.0.0.1:${port}`);
+    } catch {
+      return null;
+    }
+  }
+
+  // Any failure no route expected is answered, never left as an unhandled rejection.
   const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url, `http://127.0.0.1:${port}`);
+    try {
+      await handle(req, res);
+    } catch {
+      if (!res.headersSent) send(res, 500, 'Something went wrong.');
+      else res.destroy();
+    }
+  });
+
+  async function handle(req, res) {
+    const url = parse(req);
+    if (!url) return send(res, 400, 'Bad request');
     if (!localHost(req, port)) return send(res, 403, 'Forbidden');
 
     // The printed link carries the secret once; it is swapped for a cookie so it does not stay in the address bar.
@@ -180,7 +200,7 @@ export function createApp(config, { secret = newSecret(), hostKeys, endpoints = 
       return download(res, body.host, body.path);
     }
     return send(res, 404, 'Not found');
-  });
+  }
 
   const knownHost = (id) => typeof id === 'string' && config.hosts.some((h) => h.id === id);
   /** The machine with this id if it has VPN controls and there is a runner for them, else null. */
@@ -230,7 +250,11 @@ export function createApp(config, { secret = newSecret(), hostKeys, endpoints = 
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
   server.on('upgrade', (req, socket, head) => {
-    const url = new URL(req.url, `http://127.0.0.1:${port}`);
+    const url = parse(req);
+    if (!url) {
+      socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+      return;
+    }
     const host = config.hosts.find((h) => h.id === url.searchParams.get('host'));
     const allowed = url.pathname === '/term' && localHost(req, port) && fromThisPage(req, port) && hasSession(req, secret);
     if (!allowed || !host) {
