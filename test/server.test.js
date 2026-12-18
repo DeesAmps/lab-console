@@ -32,7 +32,7 @@ function start(t, more = {}) {
             return { ...row, state: 'paused', billing: false };
           },
         };
-        const app = createApp(config, { secret: 'test-secret', endpoints, reveal: (folder) => calls.push(folder), monitor: more.monitor, remote: more.remote });
+        const app = createApp(config, { secret: 'test-secret', endpoints, reveal: (folder) => calls.push(folder), monitor: more.monitor, remote: more.remote, vpn: more.vpn });
         app.server.listen(port, '127.0.0.1', () => {
           t.after(() => app.server.close());
           resolve({ port, calls, lists, endpoints, app, base: `http://127.0.0.1:${port}` });
@@ -253,4 +253,103 @@ test('files: opening the folder ignores any path the page sends', async (t) => {
   const res = await request(port, { method: 'POST', path: '/api/files/reveal', headers: { ...cookie, Origin: base }, body });
   assert.equal(res.status, 200);
   assert.deepEqual(calls, [path.join(os.tmpdir(), 'labc-test-downloads', 'box')]);
+});
+
+const pi = { id: 'pi', label: 'Pi', host: '127.0.0.1', port: 1, username: 'me', keyFile: 'missing', vpn: { script: '/home/lab/vpn.sh' } };
+
+/** A VPN runner that answers what it is told to and remembers each call. */
+function fakeVpn() {
+  const vpn = {
+    calls: [],
+    info: async (hostId) => (vpn.calls.push(['info', hostId]), { servers: ['ca-van', 'us-chi'], active: 'ca-van', ip: '198.51.100.169' }),
+    rotate: async (hostId, name) => (vpn.calls.push(['rotate', hostId, name]), { ok: true, from: '1.1.1.1', to: '2.2.2.2', name: 'us-chi', note: '' }),
+  };
+  return vpn;
+}
+const fail = (message, code) => async () => {
+  throw Object.assign(new Error(message), { code });
+};
+
+test('vpn: the list needs the cookie and a machine with VPN controls', async (t) => {
+  const vpn = fakeVpn();
+  const { port } = await start(t, { hosts: [pi], vpn });
+  assert.equal((await request(port, { path: '/api/vpn?host=pi' })).status, 403);
+  for (const path of ['/api/vpn?host=nope', '/api/vpn?host=box', '/api/vpn']) {
+    const res = await request(port, { path, headers: cookie });
+    assert.equal(res.status, 404, path);
+    assert.equal(typeof JSON.parse(res.body).error, 'string', path);
+  }
+  assert.deepEqual(vpn.calls, []);
+  const ok = await request(port, { path: '/api/vpn?host=pi', headers: cookie });
+  assert.equal(ok.status, 200);
+  assert.match(ok.headers['content-type'], /^application\/json/);
+  assert.deepEqual(JSON.parse(ok.body), { servers: ['ca-van', 'us-chi'], active: 'ca-van', ip: '198.51.100.169' });
+  assert.deepEqual(vpn.calls, [['info', 'pi']]);
+
+  vpn.info = fail('The VPN server list on Pi could not be read.');
+  const bad = await request(port, { path: '/api/vpn?host=pi', headers: cookie });
+  assert.equal(bad.status, 502);
+  assert.deepEqual(JSON.parse(bad.body), { error: 'The VPN server list on Pi could not be read.' });
+});
+
+test('vpn: without a runner every machine has no VPN controls', async (t) => {
+  const { port, base } = await start(t, { hosts: [pi] });
+  assert.equal((await request(port, { path: '/api/vpn?host=pi', headers: cookie })).status, 404);
+  const body = JSON.stringify({ host: 'pi', name: 'us-chi' });
+  assert.equal((await request(port, { method: 'POST', path: '/api/vpn/rotate', headers: { ...cookie, Origin: base }, body })).status, 404);
+});
+
+test('vpn: a switch needs the cookie and this page as origin', async (t) => {
+  const vpn = fakeVpn();
+  const { port, base } = await start(t, { hosts: [pi], vpn });
+  const path = '/api/vpn/rotate';
+  const body = JSON.stringify({ host: 'pi', name: 'us-chi' });
+  assert.equal((await request(port, { method: 'POST', path, headers: cookie, body })).status, 403);
+  assert.equal((await request(port, { method: 'POST', path, headers: { ...cookie, Origin: 'https://evil.example' }, body })).status, 403);
+  assert.equal((await request(port, { method: 'POST', path, headers: { Origin: base }, body })).status, 403);
+  assert.equal((await request(port, { method: 'GET', path, headers: cookie })).status, 404);
+  assert.deepEqual(vpn.calls, []);
+});
+
+test('vpn: a switch answers with the result, and each refusal has its status', async (t) => {
+  const vpn = fakeVpn();
+  const { port, base } = await start(t, { hosts: [pi], vpn });
+  const post = (body) => request(port, { method: 'POST', path: '/api/vpn/rotate', headers: { ...cookie, Origin: base }, body });
+
+  const ok = await post(JSON.stringify({ host: 'pi', name: 'us-chi' }));
+  assert.equal(ok.status, 200);
+  assert.deepEqual(JSON.parse(ok.body), { ok: true, from: '1.1.1.1', to: '2.2.2.2', name: 'us-chi', note: '' });
+  assert.equal((await post(JSON.stringify({ host: 'pi' }))).status, 200);
+  assert.deepEqual(vpn.calls, [['rotate', 'pi', 'us-chi'], ['rotate', 'pi', undefined]]);
+
+  // A failed or unknown outcome is still an answer about the switch, not an error of the request.
+  const lost = { ok: false, error: 'The switch did not finish in time. Its outcome is unknown.', status: 'egress IP: 2.2.2.2' };
+  vpn.rotate = async () => lost;
+  const unknown = await post(JSON.stringify({ host: 'pi' }));
+  assert.equal(unknown.status, 200);
+  assert.deepEqual(JSON.parse(unknown.body), lost);
+
+  vpn.calls.length = 0;
+  vpn.rotate = fail('A switch is already under way.', 'busy');
+  const busy = await post(JSON.stringify({ host: 'pi' }));
+  assert.equal(busy.status, 409);
+  assert.deepEqual(JSON.parse(busy.body), { error: 'A switch is already under way.' });
+
+  vpn.rotate = fail('Pi has no VPN server by that name.', 'bad-name');
+  const badName = await post(JSON.stringify({ host: 'pi', name: 'us-zzz' }));
+  assert.equal(badName.status, 400);
+  assert.deepEqual(JSON.parse(badName.body), { error: 'Pi has no VPN server by that name.' });
+
+  vpn.rotate = fail('Pi could not be reached; the next try is in 5 s.');
+  const down = await post(JSON.stringify({ host: 'pi' }));
+  assert.equal(down.status, 502);
+  assert.deepEqual(JSON.parse(down.body), { error: 'Pi could not be reached; the next try is in 5 s.' });
+
+  // These never reach the runner.
+  vpn.rotate = fakeVpn().rotate;
+  assert.equal((await post(JSON.stringify({ host: 'box', name: 'us-chi' }))).status, 404);
+  assert.equal((await post(JSON.stringify({ host: 'nope' }))).status, 404);
+  assert.equal((await post(JSON.stringify({ name: 'us-chi' }))).status, 404);
+  assert.equal((await post('not json')).status, 400);
+  assert.deepEqual(vpn.calls, []);
 });

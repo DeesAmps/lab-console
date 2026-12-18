@@ -10,6 +10,7 @@ import { Files, freeName, inside, localName } from '../lib/files.js';
 import { HostKeys, fingerprint } from '../lib/hostkeys.js';
 import { Monitor, SAMPLE_COMMAND, figures, parseSample } from '../lib/monitor.js';
 import { Remote } from '../lib/remote.js';
+import { Vpn, parseList, parseRotate, rotateCommand } from '../lib/vpn.js';
 import { EventEmitter } from 'node:events';
 
 const host = { id: 'box', host: '192.0.2.1', username: 'me', keyFile: '~/.ssh/key' };
@@ -953,4 +954,310 @@ test('dash: hot figures from 90 %, temperatures from 85 °C', () => {
   assert.equal(dash.hot('temp', 85), true);
   assert.equal(dash.hot('cpu', null), false);
   assert.equal(dash.hot('net', 99), false);
+});
+
+// VPN controls. Every command any fake remote below receives is kept, so the last vpn test can check them all.
+const SCRIPT = '/s/vpn.sh';
+const vpnCommands = [];
+const LIST_TEXT = '  ca-mon  ca-mon.vpn.example.net:51820\n* ca-van  ca-van.vpn.example.net:51820  (active)\n  us-chi  us-chi.vpn.example.net:51820\n';
+const SWITCHED = '[*] wg0: switching to us-chi (203.0.113.236)\n[*] egress IP: 198.51.100.169 -> 203.0.113.237  (us-chi)\n';
+const VPN_CONFIG = {
+  hosts: [
+    { id: 'pi', label: 'Pi', vpn: { script: SCRIPT } },
+    { id: 'pi2', label: 'Pi two', vpn: { script: SCRIPT } },
+    { id: 'box', label: 'Box', vpn: null },
+  ],
+};
+
+/** A remote that answers each of the vpn commands from `answers` and records what it was asked. */
+function vpnRemote(answers = {}) {
+  const remote = {
+    commands: [],
+    asked: [],
+    onEnds: [],
+    answers: {
+      list: async () => ({ code: 0, stdout: LIST_TEXT, ended: true }),
+      ip: async () => ({ code: 0, stdout: '198.51.100.169\n', ended: true }),
+      status: async () => ({ code: 0, stdout: 'interface: wg0\n[*] egress IP: 203.0.113.237\n', ended: true }),
+      // Like the real remote: the channel closes, then onEnd is called, before the caller goes on.
+      rotate: async (options) => {
+        options.onEnd();
+        return { code: 0, stdout: SWITCHED, ended: true };
+      },
+      ...answers,
+    },
+    exec: async (hostId, command, options) => {
+      vpnCommands.push(command);
+      remote.commands.push(command);
+      const kind = command === `${SCRIPT} list` ? 'list' : command === `${SCRIPT} ip` ? 'ip' : command === `${SCRIPT} status` ? 'status' : 'rotate';
+      remote.asked.push({ hostId, kind, timeoutMs: options.timeoutMs });
+      if (kind === 'rotate') remote.onEnds.push(options.onEnd);
+      return remote.answers[kind](options, hostId);
+    },
+  };
+  return remote;
+}
+
+/** Resolves with the error a promise rejects with, failing if it resolves. */
+async function refusal(promise) {
+  try {
+    await promise;
+  } catch (e) {
+    return e;
+  }
+  assert.fail('expected a refusal');
+}
+
+test('vpn: list is parsed and odd names are dropped', () => {
+  const text = '  ca-mon  ca-mon.vpn.example.net:51820\n* ca-van  ca-van.vpn.example.net:51820  (active)\n  Bad_Name  x:1\n';
+  assert.deepEqual(parseList(text), { servers: ['ca-mon', 'ca-van'], active: 'ca-van' });
+  assert.deepEqual(parseList(''), { servers: [], active: null });
+  assert.deepEqual(parseList('* Bad_Name x:1\r\n  us-chi x:1\r\n'), { servers: ['us-chi'], active: null });
+  assert.deepEqual(parseList(`  ${'a'.repeat(33)}  x:1\n  ${'a'.repeat(32)}  x:1\n`), { servers: ['a'.repeat(32)], active: null });
+});
+
+test('vpn: every rotate outcome is understood', () => {
+  assert.deepEqual(parseRotate(0, '[*] wg0: switching to us-lax (203.0.113.236)\n[*] egress IP: 198.51.100.169 -> 203.0.113.237  (us-lax)\n'),
+    { ok: true, from: '198.51.100.169', to: '203.0.113.237', name: 'us-lax', note: '' });
+  assert.deepEqual(parseRotate(0, '[*] egress IP: 1.1.1.1 -> 1.1.1.1  (us-chi)\n[!] IP did not change\n'),
+    { ok: true, from: '1.1.1.1', to: '1.1.1.1', name: 'us-chi', note: 'The exit IP did not change.' });
+  // The last egress line is the one that counts.
+  assert.deepEqual(parseRotate(0, '[*] egress IP: 1.1.1.1 -> 2.2.2.2  (us-dal)\n[*] egress IP: 2.2.2.2 -> 3.3.3.3  (us-chi)\n'),
+    { ok: true, from: '2.2.2.2', to: '3.3.3.3', name: 'us-chi', note: '' });
+  assert.deepEqual(parseRotate(0, 'us-chi is already the active server\n'), { ok: true, unchanged: true, name: 'us-chi' });
+  assert.deepEqual(parseRotate(1, 'no such config: zz\n'), { ok: false, error: 'no such config: zz' });
+  assert.deepEqual(parseRotate(1, '[!] could not resolve x.example; tunnel left unchanged\n'),
+    { ok: false, error: 'could not resolve x.example; tunnel left unchanged' });
+  assert.deepEqual(parseRotate(1, '[*] wg0: switching\n[!] no connectivity through us-dal; going back to the previous server\n[*] wg0: back on ca-van\n'),
+    { ok: false, error: 'no connectivity through us-dal; going back to the previous server' });
+  assert.deepEqual(parseRotate(1, '[!] us-phx.conf uses a different key pair\n'), { ok: false, error: 'us-phx.conf uses a different key pair' });
+  assert.deepEqual(parseRotate(1, ''), { ok: false, error: 'The switch failed.' });
+  assert.deepEqual(parseRotate(1, '\n  \n'), { ok: false, error: 'The switch failed.' });
+  // Exit 0 that says neither where it went nor that it stayed is not taken as a success.
+  assert.equal(parseRotate(0, 'something else\n').ok, false);
+});
+
+test('vpn: the rotate wrapper is one fixed line, and a bad name or script cannot be put into it', () => {
+  assert.equal(rotateCommand(SCRIPT),
+    'mkdir -p ~/.cache/lab-console && /s/vpn.sh rotate > ~/.cache/lab-console/vpn-rotate.log 2>&1; code=$?; cat ~/.cache/lab-console/vpn-rotate.log; exit $code');
+  assert.equal(rotateCommand(SCRIPT, 'us-chi'),
+    'mkdir -p ~/.cache/lab-console && /s/vpn.sh rotate us-chi > ~/.cache/lab-console/vpn-rotate.log 2>&1; code=$?; cat ~/.cache/lab-console/vpn-rotate.log; exit $code');
+  for (const name of ['us-chi; reboot', 'US-CHI', '../x', '', 'a'.repeat(33), 'us chi', 'up\n', null, 42]) {
+    assert.throws(() => rotateCommand(SCRIPT, name), undefined, String(name));
+  }
+  for (const script of ['/s/vpn.sh; reboot', 's/vpn.sh', '/s/../vpn.sh', '/s/$(x).sh', '/s/vpn sh', '', undefined]) {
+    assert.throws(() => rotateCommand(script), undefined, String(script));
+  }
+});
+
+test('vpn: info is the server list, the active one, and the exit IP', async () => {
+  const remote = vpnRemote();
+  const vpn = new Vpn(VPN_CONFIG, remote);
+  assert.deepEqual(await vpn.info('pi'), { servers: ['ca-mon', 'ca-van', 'us-chi'], active: 'ca-van', ip: '198.51.100.169' });
+  assert.deepEqual(remote.asked, [
+    { hostId: 'pi', kind: 'list', timeoutMs: 10000 },
+    { hostId: 'pi', kind: 'ip', timeoutMs: 10000 },
+  ]);
+
+  remote.answers.ip = async () => ({ code: 0, stdout: '  2a02:6ea0:c00f::2\n', ended: true });
+  assert.equal((await vpn.info('pi')).ip, '2a02:6ea0:c00f::2');
+  for (const stdout of ['curl: (28) timed out\n', '', '1.2.3\n', 'abc\n', '1.2.3.4 extra\n', '<html>\n']) {
+    remote.answers.ip = async () => ({ code: 0, stdout, ended: true });
+    assert.equal((await vpn.info('pi')).ip, null, stdout);
+  }
+  remote.answers.ip = async () => { throw new Error('Pi did not run the command: no channel'); };
+  assert.equal((await vpn.info('pi')).ip, null);
+});
+
+test('vpn: info is refused when the list cannot be read', async () => {
+  const remote = vpnRemote();
+  const vpn = new Vpn(VPN_CONFIG, remote);
+  for (const answer of [
+    async () => ({ code: 1, stdout: LIST_TEXT, ended: true }),
+    async () => ({ code: null, stdout: '', ended: false }),
+    async () => ({ code: 0, stdout: '\n', ended: true }),
+  ]) {
+    remote.answers.list = answer;
+    const e = await refusal(vpn.info('pi'));
+    assert.match(e.message, /server list on Pi could not be read/);
+    assert.equal(e.code, undefined);
+  }
+  remote.answers.list = async () => { throw new Error('Pi could not be reached; the next try is in 5 s.'); };
+  assert.match((await refusal(vpn.info('pi'))).message, /could not be reached/);
+});
+
+test('vpn: a switch to a named server, and a random one', async () => {
+  const remote = vpnRemote();
+  const vpn = new Vpn(VPN_CONFIG, remote);
+  assert.deepEqual(await vpn.rotate('pi', 'us-chi'), { ok: true, from: '198.51.100.169', to: '203.0.113.237', name: 'us-chi', note: '' });
+  assert.deepEqual(remote.commands, [`${SCRIPT} list`, rotateCommand(SCRIPT, 'us-chi')]);
+  assert.deepEqual(remote.asked.map((a) => a.timeoutMs), [10000, 60000]);
+
+  remote.commands.length = 0;
+  remote.answers.rotate = async (options) => {
+    options.onEnd();
+    return { code: 0, stdout: 'ca-mon is already the active server\n', ended: true };
+  };
+  assert.deepEqual(await vpn.rotate('pi'), { ok: true, unchanged: true, name: 'ca-mon' });
+  assert.deepEqual(remote.commands, [rotateCommand(SCRIPT)]);
+
+  remote.commands.length = 0;
+  remote.answers.rotate = async (options) => {
+    options.onEnd();
+    return { code: 1, stdout: '[!] no connectivity through us-chi; going back to the previous server\n', ended: true };
+  };
+  assert.deepEqual(await vpn.rotate('pi', 'us-chi'), { ok: false, error: 'no connectivity through us-chi; going back to the previous server' });
+  // A failure that the script reported is not a lost outcome: status is not asked, and the lock is free.
+  assert.deepEqual(remote.commands, [`${SCRIPT} list`, rotateCommand(SCRIPT, 'us-chi')]);
+  remote.answers.rotate = vpnRemote().answers.rotate;
+  assert.equal((await vpn.rotate('pi')).ok, true);
+});
+
+test('vpn: a name must be in the list just read', async () => {
+  const remote = vpnRemote();
+  const vpn = new Vpn(VPN_CONFIG, remote);
+  const e = await refusal(vpn.rotate('pi', 'us-zzz'));
+  assert.equal(e.code, 'bad-name');
+  assert.deepEqual(remote.commands, [`${SCRIPT} list`]);
+
+  remote.commands.length = 0;
+  for (const name of ['US-CHI', '../x', '', 'us-chi; reboot', 'us-chi\n', 'a'.repeat(33), null, 42, ['us-chi']]) {
+    assert.equal((await refusal(vpn.rotate('pi', name))).code, 'bad-name', String(name));
+  }
+  assert.deepEqual(remote.commands, []);
+
+  // The list is read again each time: a name that has gone from it is refused.
+  remote.answers.list = async () => ({ code: 0, stdout: '* ca-van  x:1\n', ended: true });
+  assert.equal((await refusal(vpn.rotate('pi', 'us-chi'))).code, 'bad-name');
+  assert.deepEqual(remote.commands, [`${SCRIPT} list`]);
+
+  // A list that could not be read refuses the switch with the reason, and runs nothing else.
+  remote.commands.length = 0;
+  remote.answers.list = async () => ({ code: 2, stdout: '', ended: true });
+  const unread = await refusal(vpn.rotate('pi', 'us-chi'));
+  assert.equal(unread.code, undefined);
+  assert.match(unread.message, /server list on Pi could not be read/);
+  remote.answers.list = async () => { throw new Error('Pi could not be reached; the next try is in 5 s.'); };
+  assert.match((await refusal(vpn.rotate('pi', 'us-chi'))).message, /could not be reached/);
+  assert.deepEqual(remote.commands, [`${SCRIPT} list`, `${SCRIPT} list`]);
+
+  // None of these refusals kept the lock.
+  remote.answers.list = vpnRemote().answers.list;
+  assert.equal((await vpn.rotate('pi', 'us-chi')).ok, true);
+});
+
+test('vpn: one switch at a time, and the lock outlives a timeout', async () => {
+  let clock = 1_000_000;
+  const remote = vpnRemote();
+  const vpn = new Vpn(VPN_CONFIG, remote, { now: () => clock });
+
+  // While a switch runs, a second one is refused without running anything; another machine is not held up.
+  let release;
+  remote.answers.rotate = () => new Promise((resolve) => (release = resolve));
+  const first = vpn.rotate('pi');
+  await new Promise((resolve) => setImmediate(resolve));
+  remote.answers.rotate = vpnRemote().answers.rotate; // so that a wrongly allowed switch shows up instead of hanging
+  const busy = await refusal(vpn.rotate('pi', 'us-chi'));
+  assert.equal(busy.code, 'busy');
+  assert.equal(busy.message, 'A switch is already under way.');
+  assert.equal((await refusal(vpn.rotate('pi'))).code, 'busy');
+  assert.deepEqual(remote.commands, [rotateCommand(SCRIPT)]);
+  assert.equal((await vpn.rotate('pi2')).ok, true);
+  remote.onEnds[0]();
+  release({ code: 0, stdout: SWITCHED, ended: true });
+  assert.equal((await first).ok, true);
+  assert.equal((await vpn.rotate('pi')).ok, true);
+
+  // The 60 s pass first: the outcome is unknown, status is asked, and the lock stays.
+  remote.commands.length = 0;
+  remote.onEnds.length = 0;
+  remote.answers.rotate = async () => ({ code: null, stdout: '[*] wg0: switching to us-chi\n', ended: false });
+  assert.deepEqual(await vpn.rotate('pi', 'us-chi'), {
+    ok: false,
+    error: 'The switch did not finish in time. Its outcome is unknown.',
+    status: 'egress IP: 203.0.113.237',
+  });
+  assert.deepEqual(remote.commands, [`${SCRIPT} list`, rotateCommand(SCRIPT, 'us-chi'), `${SCRIPT} status`]);
+  assert.equal(remote.asked.at(-1).timeoutMs, 10000);
+  remote.answers.rotate = vpnRemote().answers.rotate;
+  clock += 59_999;
+  assert.equal((await refusal(vpn.rotate('pi'))).code, 'busy');
+  clock += 1;
+  assert.equal((await vpn.rotate('pi')).ok, true);
+
+  // Lost again, but this time the command ends on the machine soon after: the lock goes with it.
+  remote.onEnds.length = 0;
+  remote.answers.rotate = async () => ({ code: null, stdout: '', ended: false });
+  remote.answers.status = async () => ({ code: 1, stdout: 'wg0 is down\n', ended: true });
+  const lost = await vpn.rotate('pi');
+  assert.equal(lost.ok, false);
+  assert.equal(lost.status, null);
+  assert.equal((await refusal(vpn.rotate('pi'))).code, 'busy');
+  remote.onEnds[0]();
+  remote.onEnds[0](); // a second call changes nothing
+  remote.answers.rotate = vpnRemote().answers.rotate;
+  assert.equal((await vpn.rotate('pi')).ok, true);
+
+  // A late end from an old switch does not free the lock of a newer one.
+  remote.onEnds.length = 0;
+  remote.answers.rotate = async () => ({ code: null, stdout: '', ended: false });
+  remote.answers.status = async () => { throw new Error('Pi did not run the command: no channel'); };
+  assert.equal((await vpn.rotate('pi')).status, null);
+  clock += 60_000;
+  remote.answers.rotate = () => new Promise((resolve) => (release = resolve));
+  const newer = vpn.rotate('pi');
+  await new Promise((resolve) => setImmediate(resolve));
+  remote.onEnds[0](); // the old one
+  remote.answers.rotate = vpnRemote().answers.rotate;
+  assert.equal((await refusal(vpn.rotate('pi'))).code, 'busy');
+  remote.onEnds[1]();
+  release({ code: 0, stdout: SWITCHED, ended: true });
+  assert.equal((await newer).ok, true);
+
+  // A switch that could not be started at all frees the lock at once.
+  remote.answers.rotate = async () => { throw new Error('Pi could not be reached; the next try is in 5 s.'); };
+  assert.match((await refusal(vpn.rotate('pi'))).message, /could not be reached/);
+  remote.answers.rotate = vpnRemote().answers.rotate;
+  assert.equal((await vpn.rotate('pi')).ok, true);
+});
+
+test('vpn: a machine without vpn configured has no controls', async () => {
+  const remote = vpnRemote();
+  const vpn = new Vpn(VPN_CONFIG, remote);
+  assert.equal((await refusal(vpn.info('box'))).code, 'no-vpn');
+  assert.equal((await refusal(vpn.rotate('box'))).code, 'no-vpn');
+  assert.equal((await refusal(vpn.rotate('box', 'us-chi'))).code, 'no-vpn');
+  assert.equal((await refusal(vpn.info('nope'))).code, 'unknown');
+  assert.equal((await refusal(vpn.rotate('nope', 'us-chi'))).code, 'unknown');
+  assert.deepEqual(remote.commands, []);
+});
+
+test('vpn: a script that is not a safe path is never run', async () => {
+  const remote = vpnRemote();
+  const vpn = new Vpn({ hosts: [{ id: 'odd', label: 'Odd', vpn: { script: '/s/vpn.sh; reboot' } }] }, remote);
+  await assert.rejects(vpn.info('odd'));
+  await assert.rejects(vpn.rotate('odd'));
+  await assert.rejects(vpn.rotate('odd', 'us-chi'));
+  assert.deepEqual(remote.commands, []);
+  // And it did not keep the lock: the refusal is the same each time, never "busy".
+  assert.notEqual((await refusal(vpn.rotate('odd'))).code, 'busy');
+});
+
+test('vpn: only the four commands can be formed', async () => {
+  const remote = vpnRemote();
+  const vpn = new Vpn(VPN_CONFIG, remote);
+  await vpn.info('pi');
+  await vpn.rotate('pi', 'ca-mon');
+  await vpn.rotate('pi');
+  for (const name of ['up', 'down', 'us-chi; reboot', 'us-chi && down']) await refusal(vpn.rotate('pi', name));
+  assert.throws(() => rotateCommand('/s/vpn.sh', 'us-chi; reboot'));
+
+  // Every command any vpn test sent, refused calls included.
+  const names = parseList(LIST_TEXT).servers;
+  const allowed = new Set([`${SCRIPT} list`, `${SCRIPT} ip`, `${SCRIPT} status`, rotateCommand(SCRIPT), ...names.map((n) => rotateCommand(SCRIPT, n))]);
+  assert.ok(vpnCommands.length > 20);
+  for (const command of vpnCommands) {
+    assert.ok(allowed.has(command), command);
+    assert.doesNotMatch(command, / up\b| down\b/);
+  }
 });

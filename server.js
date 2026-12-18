@@ -16,6 +16,7 @@ import { HostKeys } from './lib/hostkeys.js';
 import { Monitor } from './lib/monitor.js';
 import { Remote } from './lib/remote.js';
 import { sshOptions } from './lib/ssh.js';
+import { Vpn } from './lib/vpn.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const FILES = {
@@ -48,9 +49,12 @@ export function reachable(host, port, timeoutMs = 1500) {
 const ENDPOINT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 // What a machine looks like with no monitor to ask.
-const NO_FIGURES = { up: false, lastSeen: null, available: true, latest: null, history: { at: [], cpu: [], mem: [], down: [], up: [], gpus: [] } };
+// How a refused VPN request is answered; any other failure is 502.
+const VPN_STATUS = { busy: 409, 'bad-name': 400, 'no-vpn': 404, unknown: 404 };
 
-export function createApp(config, { secret = newSecret(), hostKeys, endpoints = null, files = new Files(config, hostKeys), reveal = openFolder, monitor = null, remote = null } = {}) {
+const NO_FIGURES ={ up: false, lastSeen: null, available: true, latest: null, history: { at: [], cpu: [], mem: [], down: [], up: [], gpus: [] } };
+
+export function createApp(config, { secret = newSecret(), hostKeys, endpoints = null, files = new Files(config, hostKeys), reveal = openFolder, monitor = null, remote = null, vpn = null } = {}) {
   const port = config.port;
   const send = (res, status, body, type = 'text/plain; charset=utf-8', extra = {}) => {
     res.writeHead(status, {
@@ -129,6 +133,29 @@ export function createApp(config, { secret = newSecret(), hostKeys, endpoints = 
       }
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/vpn') {
+      const host = vpnHost(url.searchParams.get('host'));
+      if (!host) return json(res, 404, { error: 'That machine has no VPN controls.' });
+      try {
+        return json(res, 200, await vpn.info(host.id));
+      } catch (e) {
+        return json(res, VPN_STATUS[e.code] || 502, { error: e.message });
+      }
+    }
+    if (req.method === 'POST' && url.pathname === '/api/vpn/rotate') {
+      if (!fromThisPage(req, port)) return send(res, 403, 'Forbidden');
+      const body = await readJson(req);
+      if (!body) return json(res, 400, { error: 'The request was not understood.' });
+      const host = vpnHost(body.host);
+      if (!host) return json(res, 404, { error: 'That machine has no VPN controls.' });
+      try {
+        // No name means a random server; any name given is checked against the machine's list before use.
+        return json(res, 200, await vpn.rotate(host.id, body.name));
+      } catch (e) {
+        return json(res, VPN_STATUS[e.code] || 502, { error: e.message });
+      }
+    }
+
     if (url.pathname === '/api/files' && req.method === 'GET') {
       const hostId = url.searchParams.get('host');
       if (!knownHost(hostId)) return json(res, 404, { error: 'No such machine.' });
@@ -156,6 +183,8 @@ export function createApp(config, { secret = newSecret(), hostKeys, endpoints = 
   });
 
   const knownHost = (id) => typeof id === 'string' && config.hosts.some((h) => h.id === id);
+  /** The machine with this id if it has VPN controls and there is a runner for them, else null. */
+  const vpnHost = (id) => (vpn && config.hosts.find((h) => h.id === id && h.vpn)) || null;
 
   /** Reads a small JSON body. Resolves null when it is too large or not JSON. */
   function readJson(req) {
@@ -291,7 +320,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const hostKeys = new HostKeys(path.join(ROOT, 'known-hosts.json'));
   const remote = new Remote(config, hostKeys);
   const monitor = new Monitor(config, remote);
-  const app = createApp(config, { hostKeys, endpoints: new Endpoints(config), monitor, remote });
+  const app = createApp(config, { hostKeys, endpoints: new Endpoints(config), monitor, remote, vpn: new Vpn(config, remote) });
   app.server.listen(config.port, '127.0.0.1', () => {
     monitor.start();
     const link = `http://127.0.0.1:${config.port}/?k=${app.secret}`;
