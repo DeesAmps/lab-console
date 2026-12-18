@@ -1205,12 +1205,12 @@ test('vpn: every rotate outcome is understood', () => {
 });
 
 test('vpn: the rotate wrapper is one fixed line, and a bad name or script cannot be put into it', () => {
-  // The old log is removed first and the new one is private: if mkdir or the redirect fails, no earlier run's
-  // [!] line is printed as this run's reason.
+  // The old log is removed first and the new one is created private (umask only in a subshell, so the script's own
+  // files keep their modes): if mkdir or the redirect fails, no earlier run's [!] line is printed as this run's reason.
   assert.equal(rotateCommand(SCRIPT),
-    'mkdir -p ~/.cache/lab-console && rm -f ~/.cache/lab-console/vpn-rotate.log && umask 077 && /s/vpn.sh rotate > ~/.cache/lab-console/vpn-rotate.log 2>&1; code=$?; cat ~/.cache/lab-console/vpn-rotate.log 2>/dev/null; exit $code');
+    'mkdir -p ~/.cache/lab-console && rm -f ~/.cache/lab-console/vpn-rotate.log && (umask 077 && : > ~/.cache/lab-console/vpn-rotate.log) && /s/vpn.sh rotate > ~/.cache/lab-console/vpn-rotate.log 2>&1; code=$?; cat ~/.cache/lab-console/vpn-rotate.log 2>/dev/null; exit $code');
   assert.equal(rotateCommand(SCRIPT, 'us-chi'),
-    'mkdir -p ~/.cache/lab-console && rm -f ~/.cache/lab-console/vpn-rotate.log && umask 077 && /s/vpn.sh rotate us-chi > ~/.cache/lab-console/vpn-rotate.log 2>&1; code=$?; cat ~/.cache/lab-console/vpn-rotate.log 2>/dev/null; exit $code');
+    'mkdir -p ~/.cache/lab-console && rm -f ~/.cache/lab-console/vpn-rotate.log && (umask 077 && : > ~/.cache/lab-console/vpn-rotate.log) && /s/vpn.sh rotate us-chi > ~/.cache/lab-console/vpn-rotate.log 2>&1; code=$?; cat ~/.cache/lab-console/vpn-rotate.log 2>/dev/null; exit $code');
   for (const name of ['us-chi; reboot', 'US-CHI', '../x', '', 'a'.repeat(33), 'us chi', 'up\n', null, 42]) {
     assert.throws(() => rotateCommand(SCRIPT, name), undefined, String(name));
   }
@@ -1463,7 +1463,7 @@ test('vpn: only the four commands can be formed', async () => {
   // Every command any vpn test sent, refused calls included.
   const names = parseList(LIST_TEXT).servers;
   const allowed = new Set([`${SCRIPT} list`, `${SCRIPT} ip`, `${SCRIPT} status`, rotateCommand(SCRIPT), ...names.map((n) => rotateCommand(SCRIPT, n))]);
-  const wrapper = (run) => `mkdir -p ~/.cache/lab-console && rm -f ~/.cache/lab-console/vpn-rotate.log && umask 077 && ${run} > ~/.cache/lab-console/vpn-rotate.log 2>&1; code=$?; cat ~/.cache/lab-console/vpn-rotate.log 2>/dev/null; exit $code`;
+  const wrapper = (run) => `mkdir -p ~/.cache/lab-console && rm -f ~/.cache/lab-console/vpn-rotate.log && (umask 077 && : > ~/.cache/lab-console/vpn-rotate.log) && ${run} > ~/.cache/lab-console/vpn-rotate.log 2>&1; code=$?; cat ~/.cache/lab-console/vpn-rotate.log 2>/dev/null; exit $code`;
   assert.deepEqual([...allowed].filter((c) => c.includes(' rotate')), [wrapper(`${SCRIPT} rotate`), ...names.map((n) => wrapper(`${SCRIPT} rotate ${n}`))]);
   assert.ok(vpnCommands.length > 20);
   for (const command of vpnCommands) {
