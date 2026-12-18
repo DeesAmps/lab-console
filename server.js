@@ -10,7 +10,7 @@ import { Client } from 'ssh2';
 import { WebSocketServer } from 'ws';
 import { COOKIE, fromThisPage, hasSession, localHost, newSecret, sameSecret } from './lib/auth.js';
 import { loadConfig } from './lib/config.js';
-import { Endpoint } from './lib/endpoint.js';
+import { Endpoints } from './lib/endpoint.js';
 import { Files } from './lib/files.js';
 import { HostKeys } from './lib/hostkeys.js';
 import { sshOptions } from './lib/ssh.js';
@@ -40,7 +40,10 @@ export function reachable(host, port, timeoutMs = 1500) {
   });
 }
 
-export function createApp(config, { secret = newSecret(), hostKeys, endpoint, files = new Files(config, hostKeys), reveal = openFolder } = {}) {
+// An endpoint name as Hugging Face allows them; anything else is refused before the registry is asked.
+const ENDPOINT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+export function createApp(config, { secret = newSecret(), hostKeys, endpoints = null, files = new Files(config, hostKeys), reveal = openFolder } = {}) {
   const port = config.port;
   const send = (res, status, body, type = 'text/plain; charset=utf-8', extra = {}) => {
     res.writeHead(status, {
@@ -55,19 +58,22 @@ export function createApp(config, { secret = newSecret(), hostKeys, endpoint, fi
   };
   const json = (res, status, value) => send(res, status, JSON.stringify(value), 'application/json');
 
-  async function state() {
-    const hosts = await Promise.all(
-      config.hosts.map(async (h) => ({ id: h.id, label: h.label, up: await reachable(h.host, h.port) })),
-    );
-    let ep = null;
-    if (endpoint) {
-      try {
-        ep = await endpoint.status();
-      } catch (e) {
-        ep = { name: endpoint.name, state: 'unknown', message: e.message, billing: false, pricePerHour: endpoint.pricePerHour };
-      }
+  async function state(fresh = false) {
+    const [hosts, rows] = await Promise.all([
+      Promise.all(config.hosts.map(async (h) => ({ id: h.id, label: h.label, up: await reachable(h.host, h.port) }))),
+      endpoints ? endpoints.all({ fresh }) : [],
+    ]);
+    return { hosts, endpoints: rows };
+  }
+
+  /** The endpoint name from the path, decoded, or null when it is not a plain name. */
+  function endpointName(raw) {
+    try {
+      const name = decodeURIComponent(raw);
+      return ENDPOINT_NAME.test(name) ? name : null;
+    } catch {
+      return null;
     }
-    return { hosts, endpoint: ep };
   }
 
   const server = http.createServer(async (req, res) => {
@@ -90,16 +96,17 @@ export function createApp(config, { secret = newSecret(), hostKeys, endpoint, fi
       const [file, type] = FILES[url.pathname];
       return send(res, 200, fs.readFileSync(path.join(ROOT, file)), type);
     }
-    if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, await state());
+    if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, await state(url.searchParams.get('fresh') === '1'));
 
-    const action = /^\/api\/endpoint\/(pause|resume)$/.exec(url.pathname);
+    const action = /^\/api\/endpoint\/([^/]+)\/(pause|resume)$/.exec(url.pathname);
     if (req.method === 'POST' && action) {
       if (!fromThisPage(req, port)) return send(res, 403, 'Forbidden');
-      if (!endpoint) return json(res, 404, { error: 'No endpoint is configured.' });
+      const name = endpointName(action[1]);
+      if (!name || !endpoints) return json(res, 404, { error: 'There is no endpoint by that name.' });
       try {
-        return json(res, 200, await endpoint[action[1]]());
+        return json(res, 200, await endpoints.act(name, action[2]));
       } catch (e) {
-        return json(res, 502, { error: e.message });
+        return json(res, e.code === 'unknown' ? 404 : 502, { error: e.message });
       }
     }
 
@@ -260,7 +267,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
   const app = createApp(config, {
     hostKeys: new HostKeys(path.join(ROOT, 'known-hosts.json')),
-    endpoint: config.endpoint ? new Endpoint(config.endpoint) : null,
+    endpoints: new Endpoints(config),
   });
   app.server.listen(config.port, '127.0.0.1', () => {
     const link = `http://127.0.0.1:${config.port}/?k=${app.secret}`;

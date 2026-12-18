@@ -14,16 +14,21 @@ function start(t) {
       probe.close(() => {
         const config = { port, downloads: path.join(os.tmpdir(), 'labc-test-downloads'), hosts: [{ id: 'box', label: 'Box', host: '127.0.0.1', port: 1, username: 'me', keyFile: 'missing' }] };
         const calls = [];
-        const endpoint = {
-          name: 'model',
-          pricePerHour: 2.5,
-          status: async () => ({ name: 'model', state: 'running', billing: true, pricePerHour: 2.5 }),
-          pause: async () => (calls.push('pause'), { name: 'model', state: 'paused', billing: false, pricePerHour: 2.5 }),
+        const lists = [];
+        const row = { name: 'model', label: 'Model', namespace: 'me', state: 'running', message: '', billing: true, pricePerHour: 2.5, discovered: false, stale: false, since: 1, actionable: true };
+        const endpoints = {
+          rows: [row],
+          all: async (options) => (lists.push(options), endpoints.rows),
+          act: async (name, action) => {
+            calls.push([name, action]);
+            if (name !== 'model') throw Object.assign(new Error(`There is no endpoint called ${name}.`), { code: 'unknown' });
+            return { ...row, state: 'paused', billing: false };
+          },
         };
-        const app = createApp(config, { secret: 'test-secret', endpoint, reveal: (folder) => calls.push(folder) });
+        const app = createApp(config, { secret: 'test-secret', endpoints, reveal: (folder) => calls.push(folder) });
         app.server.listen(port, '127.0.0.1', () => {
           t.after(() => app.server.close());
-          resolve({ port, calls, base: `http://127.0.0.1:${port}` });
+          resolve({ port, calls, lists, endpoints, base: `http://127.0.0.1:${port}` });
         });
       });
     });
@@ -70,7 +75,7 @@ test('with the cookie, the page and its state are served', async (t) => {
   assert.equal((await request(port, { path: '/vendor/xterm.js', headers: cookie })).status, 200);
   const state = JSON.parse((await request(port, { path: '/api/state', headers: cookie })).body);
   assert.deepEqual(state.hosts, [{ id: 'box', label: 'Box', up: false }]);
-  assert.equal(state.endpoint.state, 'running');
+  assert.equal(state.endpoints[0].state, 'running');
 });
 
 test('a request for another host name is refused even with the cookie', async (t) => {
@@ -79,9 +84,9 @@ test('a request for another host name is refused even with the cookie', async (t
   assert.equal(res.status, 403);
 });
 
-test('pausing the endpoint needs the cookie and this page as origin', async (t) => {
+test('endpoint actions: by name, from this page only', async (t) => {
   const { port, calls, base } = await start(t);
-  const path = '/api/endpoint/pause';
+  const path = '/api/endpoint/model/pause';
   assert.equal((await request(port, { method: 'POST', path, headers: cookie })).status, 403);
   assert.equal((await request(port, { method: 'POST', path, headers: { ...cookie, Origin: 'https://evil.example' } })).status, 403);
   assert.equal((await request(port, { method: 'POST', path, headers: { Origin: base } })).status, 403);
@@ -89,7 +94,36 @@ test('pausing the endpoint needs the cookie and this page as origin', async (t) 
   const ok = await request(port, { method: 'POST', path, headers: { ...cookie, Origin: base } });
   assert.equal(ok.status, 200);
   assert.equal(JSON.parse(ok.body).state, 'paused');
-  assert.deepEqual(calls, ['pause']);
+  assert.deepEqual(calls, [['model', 'pause']]);
+
+  const page = { ...cookie, Origin: base };
+  const nope = await request(port, { method: 'POST', path: '/api/endpoint/nope/pause', headers: page });
+  assert.equal(nope.status, 404);
+  assert.match(JSON.parse(nope.body).error, /nope/);
+  assert.equal((await request(port, { method: 'POST', path: '/api/endpoint/model/delete', headers: page })).status, 404);
+  assert.equal((await request(port, { method: 'POST', path: '/api/endpoint/a%2Fb/resume', headers: page })).status, 404);
+  assert.equal((await request(port, { method: 'POST', path: '/api/endpoint/%E0%A4%A/resume', headers: page })).status, 404);
+  // Only "nope" reached the registry; the decoded "a/b", the broken name and "delete" were refused before it.
+  assert.deepEqual(calls, [['model', 'pause'], ['nope', 'pause']]);
+});
+
+test('endpoint actions: a failure at Hugging Face is 502 with its message', async (t) => {
+  const { port, base, endpoints } = await start(t);
+  endpoints.act = async () => {
+    throw new Error('Hugging Face answered 500');
+  };
+  const res = await request(port, { method: 'POST', path: '/api/endpoint/model/resume', headers: { ...cookie, Origin: base } });
+  assert.equal(res.status, 502);
+  assert.deepEqual(JSON.parse(res.body), { error: 'Hugging Face answered 500' });
+});
+
+test('state lists every endpoint', async (t) => {
+  const { port, lists, endpoints } = await start(t);
+  const body = JSON.parse((await request(port, { path: '/api/state', headers: cookie })).body);
+  assert.deepEqual(body.endpoints, endpoints.rows);
+  assert.equal(body.endpoint, undefined);
+  await request(port, { path: '/api/state?fresh=1', headers: cookie });
+  assert.deepEqual(lists, [{ fresh: false }, { fresh: true }]);
 });
 
 function socket(port, headers, host = 'box') {
