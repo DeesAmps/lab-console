@@ -1260,6 +1260,22 @@ test('vpn: every rotate outcome is understood', () => {
   assert.deepEqual(parseRotate(0, '[*] egress IP: 1.1.1.1 -> 2.2.2.2  (us-dal)\n[*] egress IP: 2.2.2.2 -> 3.3.3.3  (us-chi)\n'),
     { ok: true, from: '2.2.2.2', to: '3.3.3.3', name: 'us-chi', note: '' });
   assert.deepEqual(parseRotate(0, 'us-chi is already the active server\n'), { ok: true, unchanged: true, name: 'us-chi' });
+  // The real script exits 1 after a switch to a new IP (its last test, "IP did not change", is false), and every
+  // failure path exits before the arrow line: that line means switched, whatever the exit code.
+  const ash = '[*] wg0: switching to us-ash (203.0.113.37)\n[*] egress IP: 198.51.100.163 -> 203.0.113.38  (us-ash)\n';
+  for (const code of [0, 1, null]) {
+    assert.deepEqual(parseRotate(code, ash), { ok: true, from: '198.51.100.163', to: '203.0.113.38', name: 'us-ash', note: '' }, String(code));
+  }
+  assert.deepEqual(parseRotate(1, '[*] egress IP: 1.1.1.1 -> 1.1.1.1  (us-chi)\n[!] IP did not change\n'),
+    { ok: true, from: '1.1.1.1', to: '1.1.1.1', name: 'us-chi', note: 'The exit IP did not change.' });
+  assert.deepEqual(parseRotate(1, '[*] wg0: switching\n[!] no connectivity through us-dal; going back to the previous server\n'),
+    { ok: false, error: 'no connectivity through us-dal; going back to the previous server' });
+  // The real "no such config" line names the script's path: only the name is shown.
+  assert.deepEqual(parseRotate(1, 'no such config: zz (try: /home/lab/vpn/vpn.sh list)\n'), { ok: false, error: 'no such config: zz' });
+  assert.deepEqual(parseRotate(1, 'no such config: ../etc (try: /x list)\n'), { ok: false, error: 'The switch failed.' });
+  assert.deepEqual(parseRotate(1, 'no other config to rotate to\n'), { ok: false, error: 'no other config to rotate to' });
+  assert.deepEqual(parseRotate(1, 'no other config to rotate to, really\n'), { ok: false, error: 'The switch failed.' });
+  assert.deepEqual(parseRotate(1, 'no .conf files in /home/lab/vpn\n'), { ok: false, error: 'The switch failed.' });
   assert.deepEqual(parseRotate(1, 'no such config: zz\n'), { ok: false, error: 'no such config: zz' });
   assert.deepEqual(parseRotate(1, '[!] could not resolve x.example; tunnel left unchanged\n'),
     { ok: false, error: 'could not resolve x.example; tunnel left unchanged' });
