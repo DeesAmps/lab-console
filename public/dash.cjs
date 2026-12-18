@@ -39,6 +39,8 @@
       : `Start ${label}? Its price is not known here: check it on Hugging Face first.`;
   }
 
+  const NOT_KNOWN = 'endpoints: status unknown';
+
   /**
    * What is being spent now: the sum of the prices of the billing rows. When a state could not be read (an offline
    * or stale row, or the last poll of the console failed) the total is not known, and it never says "idle".
@@ -49,9 +51,14 @@
     const unpriced = billing.some((row) => !priced(row));
     const unknown = failed || rows.some((row) => row.state === 'offline' || row.stale);
     const sum = `${dollars(perHour)}/h${unpriced ? ' + unpriced' : ''}`;
-    if (unknown) return { perHour, unpriced, tone: 'bad', text: billing.length ? `${sum} + unknown` : 'endpoints: status unknown' };
+    if (unknown) return { perHour, unpriced, tone: 'bad', text: billing.length ? `${sum} + unknown` : NOT_KNOWN };
     const tone = billing.some((row) => MOVING.includes(row.state)) ? 'wait' : billing.length ? 'ok' : 'idle';
     return { perHour, unpriced, tone, text: billing.length ? sum : 'endpoints idle' };
+  }
+
+  /** The Endpoints card's heading for a total: "spending now: unknown" rather than two colons in a row. */
+  function spendingHeading(spent) {
+    return `spending now: ${spent.text === NOT_KNOWN ? 'unknown' : spent.text}`;
   }
 
   /** Why a poll of the console failed. status is the HTTP status, or null when no answer came. 403: the console restarted. */
@@ -191,7 +198,7 @@
     return servers.filter((name) => name !== info.active);
   }
 
-  const api = { endpointView, spending, startQuestion, pollTrouble, minutes, bytes, rate, percent, uptime, sparkPoints, sparkArea, notReachable, hot, vpnQuestion, vpnResult, vpnAfterSwitch, vpnChoices };
+  const api = { endpointView, spending, spendingHeading, startQuestion, pollTrouble, minutes, bytes, rate, percent, uptime, sparkPoints, sparkArea, notReachable, hot, vpnQuestion, vpnResult, vpnAfterSwitch, vpnChoices };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.LabDash = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

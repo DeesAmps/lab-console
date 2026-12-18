@@ -1612,3 +1612,12 @@ test('dash: a machine that is not reachable says why, and when it was last seen'
   assert.equal(dash.notReachable('Connection to Box failed: timed out', '10:12'), 'not reachable: Connection to Box failed: timed out · last seen 10:12');
   assert.equal(dash.notReachable(null, '10:12'), 'not reachable · last seen 10:12');
 });
+
+test('dash: the card heading reads naturally for every total, the header text stays as it is', () => {
+  const offline = ep('offline', { name: 'y', billing: false });
+  assert.equal(dash.spendingHeading(spending([ep('paused'), offline])), 'spending now: unknown');
+  assert.equal(spending([ep('paused'), offline]).text, 'endpoints: status unknown');
+  assert.equal(dash.spendingHeading(spending([ep('running'), offline])), 'spending now: $11.00/h + unknown');
+  assert.equal(dash.spendingHeading(spending([ep('running')])), 'spending now: $11.00/h');
+  assert.equal(dash.spendingHeading(spending([ep('paused')])), 'spending now: endpoints idle');
+});

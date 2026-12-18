@@ -2,7 +2,7 @@
 // total. Start asks first; Pause does not. Uses LabConsole from app.js and LabDash from dash.cjs.
 (() => {
   const { el, toast } = LabConsole;
-  const { endpointView, spending, startQuestion, pollTrouble } = LabDash;
+  const { endpointView, spending, spendingHeading, startQuestion, pollTrouble } = LabDash;
   const list = document.getElementById('endpoints-list');
   const total = document.getElementById('endpoints-total');
   const note = document.getElementById('endpoints-note');
@@ -80,7 +80,7 @@
   /** The spending total on the card and in the header. */
   function renderTotal() {
     const spent = spending(rows, { failed });
-    total.textContent = `spending now: ${spent.text}`;
+    total.textContent = spendingHeading(spent);
     total.className = spent.tone;
     spend.hidden = rows.length === 0;
     document.getElementById('spend-dot').className = `dot ${spent.tone}`;
