@@ -405,7 +405,7 @@ const WITHOUT_GPU = [...COMMON, ''].join('\n');
 test('monitor: the sample command is one fixed sh -c line', () => {
   assert.match(SAMPLE_COMMAND, /^sh -c '[^']+'$/);
   for (const marker of ['@@stat', '@@mem', '@@load', '@@uptime', '@@net', '@@df', '@@gpu']) assert.ok(SAMPLE_COMMAND.includes(`echo ${marker};`), marker);
-  assert.ok(SAMPLE_COMMAND.includes('nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>/dev/null'));
+  assert.ok(SAMPLE_COMMAND.includes('; timeout 3 nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>/dev/null'));
   assert.ok(SAMPLE_COMMAND.includes('df -P -B1 /'));
 });
 
@@ -474,6 +474,7 @@ function fakeRemote() {
       remote.calls++;
       assert.equal(command, SAMPLE_COMMAND);
       assert.equal(options.timeoutMs, 4000);
+      remote.onEnd = options.onEnd;
       return remote.answer(hostId);
     },
   };
@@ -539,10 +540,41 @@ test('monitor: a late answer is skipped, and a machine still answering is not as
   assert.equal(box.latest, null);
   assert.equal(box.history.at.length, 0);
   assert.equal(box.up, true); // the connection is still there
+  remote.onEnd(); // the late command has finished on the machine
   remote.answer = async () => ({ code: 0, stdout: WITH_GPU, ended: true });
   await monitor.tick();
   assert.equal(remote.calls, 2);
   assert.equal(monitor.snapshot().box.history.at.length, 1);
+});
+
+test('monitor: a late sample still running on the machine holds back the next ones until it ends', async () => {
+  const remote = fakeRemote();
+  const monitor = new Monitor({ hosts: [{ id: 'box', label: 'Box' }, { id: 'other', label: 'Other' }] }, remote, { now: () => 1000 });
+  const asked = [];
+  const exec = remote.exec;
+  remote.exec = (hostId, ...rest) => {
+    asked.push(hostId);
+    return exec(hostId, ...rest);
+  };
+  const onEnds = {};
+  remote.answer = async (hostId) => {
+    onEnds[hostId] = remote.onEnd;
+    return hostId === 'box' ? { code: null, stdout: '', ended: false } : { code: 0, stdout: WITH_GPU, ended: true };
+  };
+  await monitor.tick();
+  await monitor.tick();
+  await monitor.tick();
+  assert.deepEqual(asked, ['box', 'other', 'other', 'other']);
+  onEnds.box(); // it finally ends on the machine
+  await monitor.tick();
+  assert.deepEqual(asked.filter((h) => h === 'box').length, 2);
+
+  // If the connection is gone, the stuck command cannot be waited for: sampling goes on.
+  await monitor.tick();
+  assert.equal(asked.filter((h) => h === 'box').length, 2);
+  remote.connected = () => false;
+  await monitor.tick();
+  assert.equal(asked.filter((h) => h === 'box').length, 3);
 });
 
 test('monitor: start samples at once and on every interval, stop ends it', async () => {
