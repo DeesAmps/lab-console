@@ -76,6 +76,13 @@ test('config: several endpoints, and the old single key still loads', () => {
   assert.equal(many.discoverEndpoints, false);
   assert.throws(() => checkConfig({ ...base, endpoint: e, endpoints: [e] }), /endpoint.*endpoints|both/i);
   assert.throws(() => checkConfig({ ...base, endpoints: [e, e] }), /twice/);
+  // A name is unique across namespaces too: the page acts on endpoints by name alone.
+  assert.throws(() => checkConfig({ ...base, endpoints: [e, { ...e, namespace: 'team' }] }), /endpoints\[1\].*"m1".*twice/);
+  // A configured name must be one the page's buttons can send.
+  for (const name of ['a/b', '-x', '.x', 'has space', 'x'.repeat(65), 'ü']) {
+    assert.throws(() => checkConfig({ ...base, endpoints: [{ ...e, name }] }), /endpoints\[0\]\.name/, name);
+  }
+  assert.equal(checkConfig({ ...base, endpoints: [{ ...e, name: `A9._-${'x'.repeat(59)}` }] }).endpoints[0].name.length, 64);
   assert.throws(() => checkConfig({ ...base, endpoints: [{ ...e, name: '' }] }), /endpoints\[0\]\.name/);
   assert.throws(() => checkConfig({ ...base, endpoints: {} }), /endpoints/);
 });
