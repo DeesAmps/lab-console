@@ -8,6 +8,9 @@ import { checkConfig, expandHome } from '../lib/config.js';
 import { Endpoint, Endpoints } from '../lib/endpoint.js';
 import { Files, freeName, inside, localName } from '../lib/files.js';
 import { HostKeys, fingerprint } from '../lib/hostkeys.js';
+import { Monitor, SAMPLE_COMMAND, figures, parseSample } from '../lib/monitor.js';
+import { Remote } from '../lib/remote.js';
+import { EventEmitter } from 'node:events';
 
 const host = { id: 'box', host: '192.0.2.1', username: 'me', keyFile: '~/.ssh/key' };
 
@@ -363,6 +366,355 @@ test('files: each machine has its own folder, and failures are explained', async
   await assert.rejects(files.list('nope', ''), /No such machine/);
   await assert.rejects(files.download('box', ''), /No file was named/);
   assert.equal(files.links.size, 0);
+});
+
+// What SAMPLE_COMMAND prints on an Ubuntu machine, in the real formats, with round numbers.
+const AVAILABLE_BYTES = 25165824 * 1024;
+const ETH0_RX = 9876543210;
+const ETH0_TX = 1234567890;
+const WG0_RX = 55555555;
+const WG0_TX = 66666666;
+const COMMON = [
+  '@@stat',
+  'cpu  1000 50 400 8000 100 20 30 0 0 0',
+  '@@mem',
+  'MemTotal:       33554432 kB',
+  'MemFree:         1048576 kB',
+  'MemAvailable:   25165824 kB',
+  'Buffers:          524288 kB',
+  'Cached:         20971520 kB',
+  'SwapTotal:       2097152 kB',
+  '@@load',
+  '1.25 0.80 0.50 2/512 12345',
+  '@@uptime',
+  '86400.52 1234567.89',
+  '@@net',
+  'Inter-|   Receive                                                |  Transmit',
+  ' face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed',
+  '    lo:  123456     789    0    0    0     0          0         0   123456     789    0    0    0     0       0          0',
+  `  eth0:${ETH0_RX} 1234567 0 0 0 0 0 1234 ${ETH0_TX} 987654 0 0 0 0 0 0`,
+  `   wg0: ${WG0_RX} 44444 0 0 0 0 0 0 ${WG0_TX} 33333 0 0 0 0 0 0`,
+  '@@df',
+  'Filesystem         1-blocks         Used    Available Capacity Mounted on',
+  '/dev/nvme0n1p2 1006450962432 412316860416 543003070464      44% /',
+  '@@gpu',
+];
+const WITH_GPU = [...COMMON, 'NVIDIA GeForce RTX 3090, 78, 19000, 24576, 71', ''].join('\n');
+const WITHOUT_GPU = [...COMMON, ''].join('\n');
+
+test('monitor: the sample command is one fixed sh -c line', () => {
+  assert.match(SAMPLE_COMMAND, /^sh -c '[^']+'$/);
+  for (const marker of ['@@stat', '@@mem', '@@load', '@@uptime', '@@net', '@@df', '@@gpu']) assert.ok(SAMPLE_COMMAND.includes(`echo ${marker};`), marker);
+  assert.ok(SAMPLE_COMMAND.includes('nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>/dev/null'));
+  assert.ok(SAMPLE_COMMAND.includes('df -P -B1 /'));
+});
+
+test('monitor: a sample is parsed', () => {
+  const raw = parseSample(WITH_GPU);
+  assert.equal(raw.mem.total, 32 * 2 ** 30);
+  assert.equal(raw.mem.used, raw.mem.total - AVAILABLE_BYTES);
+  assert.deepEqual(raw.cpu, { busy: 1500, total: 9600 }); // idle and iowait are not busy
+  assert.equal(raw.load, 1.25);
+  assert.equal(raw.uptime, 86400.52);
+  assert.deepEqual(raw.disk, { used: 412316860416, total: 1006450962432 });
+  assert.equal(raw.gpus.length, 1);
+  assert.deepEqual(raw.gpus[0], { name: 'NVIDIA GeForce RTX 3090', util: 78, memUsed: 19000 * 2 ** 20, memTotal: 24576 * 2 ** 20, temp: 71 });
+  assert.equal(raw.gpus[0].memTotal, 24576 * 2 ** 20);
+  assert.equal(raw.gpus[0].temp, 71);
+  assert.equal(raw.net.rx, ETH0_RX + WG0_RX); // lo is left out
+  assert.equal(raw.net.tx, ETH0_TX + WG0_TX);
+  assert.deepEqual(parseSample(WITHOUT_GPU).gpus, []);
+});
+
+test('monitor: a GPU field that says [N/A] is null, and the GPU is kept', () => {
+  const raw = parseSample([...COMMON, 'NVIDIA GeForce RTX 3090, 78, 19000, 24576, [N/A]', 'Tesla T4, [N/A], 100, 15360, 40', ''].join('\n'));
+  assert.equal(raw.gpus.length, 2);
+  assert.equal(raw.gpus[0].temp, null);
+  assert.equal(raw.gpus[0].util, 78);
+  assert.deepEqual(raw.gpus[1], { name: 'Tesla T4', util: null, memUsed: 100 * 2 ** 20, memTotal: 15360 * 2 ** 20, temp: 40 });
+});
+
+test('monitor: a cut-off or garbage answer is not a sample', () => {
+  for (const text of ['', 'bash: cat: command not found', WITH_GPU.slice(0, 40), '@@stat\ncpu x y z\n@@mem\n']) assert.equal(parseSample(text), null, text);
+  assert.equal(parseSample(WITHOUT_GPU.replace('MemAvailable:   25165824 kB\n', '')), null);
+  assert.equal(parseSample(WITHOUT_GPU.replace(/@@df\n[^@]*/, '@@df\n')).disk, null);
+});
+
+test('monitor: rates come from two samples, and never go negative', () => {
+  const base = parseSample(WITH_GPU);
+  const prev = { ...base, cpu: { busy: 100, total: 1000 }, net: { rx: 5_000_000, tx: 1_000_000 } };
+  const now = { ...base, cpu: { busy: 150, total: 1200 }, net: { rx: 7_000_000, tx: 1_500_000 } };
+  const f = figures(prev, 10_000, now, 12_000);
+  assert.equal(f.at, 12_000);
+  assert.equal(f.cpu, 25);
+  assert.deepEqual(f.net, { down: 1_000_000, up: 250_000 });
+  assert.deepEqual(f.mem, base.mem);
+  assert.equal(f.load, 1.25);
+  assert.equal(f.uptime, 86400.52);
+  assert.deepEqual(f.disk, base.disk);
+  assert.deepEqual(f.gpus, base.gpus);
+
+  const first = figures(null, null, now, 12_000);
+  assert.equal(first.cpu, null);
+  assert.deepEqual(first.net, { down: null, up: null });
+
+  // After a reboot the counters start again from zero: no figure rather than a negative one.
+  const lower = figures(now, 12_000, prev, 14_000);
+  assert.equal(lower.cpu, null);
+  assert.deepEqual(lower.net, { down: null, up: null });
+});
+
+/** A remote whose answer is set by the test; it records every command and can be held until released. */
+function fakeRemote() {
+  const remote = {
+    calls: 0,
+    answer: async () => ({ code: 0, stdout: WITH_GPU, ended: true }),
+    connected: () => true,
+    exec: async (hostId, command, options) => {
+      remote.calls++;
+      assert.equal(command, SAMPLE_COMMAND);
+      assert.equal(options.timeoutMs, 4000);
+      return remote.answer(hostId);
+    },
+  };
+  return remote;
+}
+
+test('monitor: history is capped and an unreachable machine is marked down', async () => {
+  const remote = fakeRemote();
+  let clock = 0;
+  const monitor = new Monitor({ hosts: [{ id: 'box', label: 'Box' }] }, remote, { keep: 120, now: () => clock });
+  assert.deepEqual(monitor.snapshot().box, { up: false, lastSeen: null, available: true, latest: null, history: { at: [], cpu: [], mem: [], down: [], up: [], gpus: [] } });
+  for (let i = 0; i < 125; i++) {
+    clock += 5000;
+    await monitor.tick();
+  }
+  let box = monitor.snapshot().box;
+  assert.equal(box.history.at.length, 120);
+  assert.equal(box.history.at[119], 125 * 5000);
+  assert.equal(box.history.at[0], 6 * 5000);
+  for (const key of ['cpu', 'mem', 'down', 'up']) assert.equal(box.history[key].length, 120, key);
+  assert.equal(box.history.gpus.length, 1);
+  assert.equal(box.history.gpus[0].length, 120);
+  assert.equal(box.history.gpus[0][119], 78);
+  assert.equal(box.history.mem[119], 25); // 8 GiB of 32 GiB used
+  assert.equal(box.up, true);
+  assert.equal(box.available, true);
+  assert.equal(box.lastSeen, 125 * 5000);
+  const latest = box.latest;
+  assert.equal(latest.at, 125 * 5000);
+  assert.equal(latest.cpu, null); // the same counters twice: nothing moved
+  assert.deepEqual(latest.net, { down: 0, up: 0 });
+
+  remote.answer = async () => { throw new Error('Box could not be reached.'); };
+  clock += 5000;
+  await monitor.tick();
+  box = monitor.snapshot().box;
+  assert.equal(box.up, false);
+  assert.equal(box.lastSeen, 125 * 5000);
+  assert.deepEqual(box.latest, latest);
+  assert.equal(box.history.at.length, 120);
+
+  remote.answer = async () => ({ code: 0, stdout: 'garbage', ended: true });
+  clock += 5000;
+  await monitor.tick();
+  box = monitor.snapshot().box;
+  assert.equal(box.available, false);
+  assert.equal(box.up, true);
+  assert.equal(box.lastSeen, clock);
+  assert.deepEqual(box.latest, latest);
+});
+
+test('monitor: a late answer is skipped, and a machine still answering is not asked again', async () => {
+  const remote = fakeRemote();
+  let release;
+  remote.answer = () => new Promise((resolve) => (release = resolve));
+  const monitor = new Monitor({ hosts: [{ id: 'box', label: 'Box' }] }, remote, { now: () => 1000 });
+  const first = monitor.tick();
+  await monitor.tick();
+  assert.equal(remote.calls, 1);
+  release({ code: null, stdout: WITH_GPU.slice(0, 100), ended: false });
+  await first;
+  const box = monitor.snapshot().box;
+  assert.equal(box.latest, null);
+  assert.equal(box.history.at.length, 0);
+  assert.equal(box.up, true); // the connection is still there
+  remote.answer = async () => ({ code: 0, stdout: WITH_GPU, ended: true });
+  await monitor.tick();
+  assert.equal(remote.calls, 2);
+  assert.equal(monitor.snapshot().box.history.at.length, 1);
+});
+
+test('monitor: start samples at once and on every interval, stop ends it', async () => {
+  const remote = fakeRemote();
+  const monitor = new Monitor({ hosts: [{ id: 'box', label: 'Box' }] }, remote, { intervalMs: 10 });
+  monitor.start();
+  await new Promise((resolve) => setTimeout(resolve, 45));
+  monitor.stop();
+  const calls = remote.calls;
+  assert.ok(calls >= 3, `sampled ${calls} times`);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(remote.calls, calls);
+});
+
+/** A fake ssh2 client: exec hands the test each stream, and end() closes it like the real one. */
+function fakeClient() {
+  const client = new EventEmitter();
+  client.streams = [];
+  client.ended = false;
+  client.exec = (command, cb) => {
+    const stream = new EventEmitter();
+    stream.command = command;
+    stream.stderr = new EventEmitter();
+    stream.stderr.resume = () => {};
+    stream.signalled = false;
+    stream.closedByUs = false;
+    stream.signal = () => (stream.signalled = true);
+    stream.close = () => (stream.closedByUs = true);
+    client.streams.push(stream);
+    cb(null, stream);
+    client.emit('stream', stream);
+  };
+  client.end = () => {
+    if (client.ended) return;
+    client.ended = true;
+    client.emit('close');
+  };
+  return client;
+}
+
+const remoteConfig = { hosts: [{ id: 'box', label: 'Box' }] };
+const answers = (client, reply) => client.on('stream', (stream) => setImmediate(() => reply(stream)));
+const finishes = (stdout, code = 0) => (stream) => {
+  stream.emit('data', Buffer.from(stdout));
+  stream.emit('exit', code);
+  stream.emit('close');
+};
+
+test('remote: one connection is reused, a timeout resolves without killing, backoff holds', async () => {
+  const clients = [];
+  const remote = new Remote(remoteConfig, 'the host keys', async (host, hostKeys) => {
+    assert.equal(host.id, 'box');
+    assert.equal(hostKeys, 'the host keys');
+    const client = fakeClient();
+    answers(client, (stream) => finishes(`said ${stream.command}`, stream.command === 'echo one' ? 0 : 3)(stream));
+    clients.push(client);
+    return client;
+  });
+  assert.equal(remote.connected('box'), false);
+  // Two at once while the connection is still being made, then one more on the open connection.
+  const [one, two] = await Promise.all([remote.exec('box', 'echo one', { timeoutMs: 1000 }), remote.exec('box', 'echo two', { timeoutMs: 1000 })]);
+  assert.deepEqual(one, { code: 0, stdout: 'said echo one', ended: true });
+  assert.deepEqual(two, { code: 3, stdout: 'said echo two', ended: true });
+  assert.deepEqual(await remote.exec('box', 'echo one', { timeoutMs: 1000 }), one);
+  assert.equal(clients.length, 1);
+  assert.equal(remote.connected('box'), true);
+
+  // A command that does not finish in time: what arrived so far, and the command is left alone.
+  const client = clients[0];
+  client.removeAllListeners('stream');
+  let ends = 0;
+  answers(client, (stream) => stream.emit('data', Buffer.from('partial')));
+  const late = await remote.exec('box', 'sleep 100', { timeoutMs: 20, onEnd: () => ends++ });
+  assert.deepEqual(late, { code: null, stdout: 'partial', ended: false });
+  const stream = client.streams.at(-1);
+  assert.equal(stream.signalled, false);
+  assert.equal(stream.closedByUs, false);
+  assert.equal(ends, 0);
+  stream.emit('exit', 0);
+  stream.emit('close');
+  assert.equal(ends, 1);
+  stream.emit('close');
+  assert.equal(ends, 1);
+  assert.equal(clients.length, 1);
+
+  // A connection that cannot be made is not tried again straight away.
+  let attempts = 0;
+  const failing = new Remote(remoteConfig, null, async () => {
+    attempts++;
+    throw new Error('Connection to Box failed: connect ECONNREFUSED');
+  });
+  await assert.rejects(failing.exec('box', 'true', { timeoutMs: 1000 }), /Connection to Box failed/);
+  await assert.rejects(failing.exec('box', 'true', { timeoutMs: 1000 }), /Box could not be reached/);
+  assert.equal(attempts, 1);
+  assert.equal(failing.connected('box'), false);
+  remote.close();
+  assert.equal(client.ended, true);
+  assert.equal(remote.connected('box'), false);
+});
+
+test('remote: a lost connection ends the command as not finished, and the next exec connects again', async () => {
+  const clients = [];
+  const remote = new Remote(remoteConfig, null, async () => {
+    const client = fakeClient();
+    clients.push(client);
+    return client;
+  });
+  const pending = remote.exec('box', 'long job', { timeoutMs: 1000 });
+  await new Promise((resolve) => setImmediate(resolve));
+  const stream = clients[0].streams[0];
+  stream.emit('data', Buffer.from('half'));
+  clients[0].emit('close');
+  stream.emit('close'); // ssh2 closes the channels after the connection
+  assert.deepEqual(await pending, { code: null, stdout: 'half', ended: false });
+  assert.equal(remote.connected('box'), false);
+
+  const again = remote.exec('box', 'true', { timeoutMs: 1000 });
+  await new Promise((resolve) => setImmediate(resolve));
+  finishes('')(clients[1].streams[0]);
+  assert.deepEqual(await again, { code: 0, stdout: '', ended: true });
+  assert.equal(clients.length, 2);
+  remote.close();
+});
+
+test('remote: the wait after a failure starts at 5 s, doubles to 60 s, and a success resets it', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  let attempts = 0;
+  let works = false;
+  let client = null;
+  const remote = new Remote(remoteConfig, null, async () => {
+    attempts++;
+    if (!works) throw new Error('Connection to Box failed: timed out');
+    client = fakeClient();
+    answers(client, finishes('ok'));
+    return client;
+  });
+  const tryAt = async (ms) => {
+    t.mock.timers.setTime(ms);
+    const before = attempts;
+    await remote.exec('box', 'true', { timeoutMs: 1000 }).catch(() => {});
+    return attempts > before;
+  };
+  // Failures at 0, 5, 15, 35, 75, 135, 195 s: waits of 5, 10, 20, 40, 60, 60 s.
+  const tries = [[0, true], [4999, false], [5000, true], [14999, false], [15000, true], [35000, true], [74999, false], [75000, true], [134999, false], [135000, true], [195000, true]];
+  for (const [ms, expected] of tries) assert.equal(await tryAt(ms), expected, `at ${ms} ms`);
+  works = true;
+  assert.equal(await tryAt(255000), true);
+  assert.equal(remote.connected('box'), true);
+  // The connection drops and the machine is gone again: the wait is back to 5 s.
+  client.emit('close');
+  works = false;
+  assert.equal(await tryAt(300000), true);
+  assert.equal(await tryAt(304999), false);
+  assert.equal(await tryAt(305000), true);
+  remote.close();
+});
+
+test('remote: output is capped at 1 MiB, and an unknown machine is refused', async () => {
+  const remote = new Remote(remoteConfig, null, async () => {
+    const client = fakeClient();
+    answers(client, (stream) => {
+      for (let i = 0; i < 3; i++) stream.emit('data', Buffer.alloc(700 * 1024, 'a'));
+      stream.emit('exit', 0);
+      stream.emit('close');
+    });
+    return client;
+  });
+  const result = await remote.exec('box', 'big', { timeoutMs: 1000 });
+  assert.equal(result.stdout.length, 1024 * 1024);
+  assert.equal(result.ended, true);
+  await assert.rejects(remote.exec('nope', 'true', { timeoutMs: 1000 }), /No such machine/);
+  remote.close();
 });
 
 import { createRequire } from 'node:module';
