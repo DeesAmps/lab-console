@@ -15,13 +15,22 @@
       "label": "lab VM",
       "host": "192.0.2.20",
       "username": "lab",
-      "keyFile": "~/.ssh/lab-vm"
+      "keyFile": "~/.ssh/lab-vm",
+      "vpn": { "script": "/home/lab/vpn/vpn.sh" }
     }
   ],
-  "endpoint": {
-    "namespace": "your-hf-username",
-    "name": "your-endpoint-name",
-    "tokenFile": "~/.cache/huggingface/token",
-    "pricePerHour": 2.5
-  }
+  "endpoints": [
+    {
+      "namespace": "your-hf-username",
+      "name": "your-endpoint-name",
+      "tokenFile": "~/.cache/huggingface/token",
+      "pricePerHour": 2.5
+    },
+    {
+      "namespace": "your-hf-username",
+      "name": "another-endpoint",
+      "label": "big model",
+      "tokenFile": "~/.cache/huggingface/token"
+    }
+  ]
 }

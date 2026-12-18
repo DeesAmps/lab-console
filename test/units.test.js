@@ -45,7 +45,7 @@ test('config: defaults are filled in and ~ is expanded', () => {
   assert.equal(config.hosts[0].port, 22);
   assert.equal(config.hosts[0].label, 'box');
   assert.equal(config.hosts[0].keyFile, path.join(os.homedir(), '.ssh/key'));
-  assert.equal(config.endpoint, null);
+  assert.deepEqual(config.endpoints, []);
   assert.equal(expandHome('C:/keys/k'), 'C:/keys/k');
 });
 
@@ -55,7 +55,34 @@ test('config: mistakes are named', () => {
   assert.throws(() => checkConfig({ hosts: [host, host] }), /used twice/);
   assert.throws(() => checkConfig({ hosts: [{ ...host, keyFile: '' }] }), /keyFile is required/);
   assert.throws(() => checkConfig({ port: 0, hosts: [host] }), /port must be/);
-  assert.throws(() => checkConfig({ hosts: [host], endpoint: { name: 'x' } }), /endpoint\.namespace/);
+  assert.throws(() => checkConfig({ hosts: [host], endpoint: { name: 'x' } }), /endpoints\[0\]\.namespace/);
+});
+
+test('config: several endpoints, and the old single key still loads', () => {
+  const base = { hosts: [{ id: 'a', host: 'h', username: 'u', keyFile: 'k' }] };
+  const e = { namespace: 'me', name: 'm1', tokenFile: '~/t', pricePerHour: 2.5 };
+  assert.deepEqual(checkConfig(base).endpoints, []);
+  assert.equal(checkConfig(base).discoverEndpoints, true);
+  const old = checkConfig({ ...base, endpoint: e });
+  assert.equal(old.endpoints.length, 1);
+  assert.equal(old.endpoints[0].label, 'm1');
+  assert.equal(old.endpoint, undefined);
+  const many = checkConfig({ ...base, endpoints: [e, { ...e, name: 'm2', label: 'Big', pricePerHour: undefined }], discoverEndpoints: false });
+  assert.deepEqual(many.endpoints.map((x) => [x.name, x.label, x.pricePerHour]), [['m1', 'm1', 2.5], ['m2', 'Big', null]]);
+  assert.equal(many.discoverEndpoints, false);
+  assert.throws(() => checkConfig({ ...base, endpoint: e, endpoints: [e] }), /endpoint.*endpoints|both/i);
+  assert.throws(() => checkConfig({ ...base, endpoints: [e, e] }), /twice/);
+  assert.throws(() => checkConfig({ ...base, endpoints: [{ ...e, name: '' }] }), /endpoints\[0\]\.name/);
+  assert.throws(() => checkConfig({ ...base, endpoints: {} }), /endpoints/);
+});
+
+test('config: vpn is off unless a safe absolute script path is given', () => {
+  const vhost = { id: 'a', host: 'h', username: 'u', keyFile: 'k' };
+  assert.equal(checkConfig({ hosts: [vhost] }).hosts[0].vpn, null);
+  assert.deepEqual(checkConfig({ hosts: [{ ...vhost, vpn: { script: '/home/lab/vpn/vpn.sh' } }] }).hosts[0].vpn, { script: '/home/lab/vpn/vpn.sh' });
+  for (const script of ['vpn.sh', '~/vpn.sh', '/a b/vpn.sh', '/a/vpn.sh; rm -rf /', '/a/$(x)', '/a/../b', '', 7]) {
+    assert.throws(() => checkConfig({ hosts: [{ ...vhost, vpn: { script } }] }), /vpn\.script/, String(script));
+  }
 });
 
 test('host keys: first seen is remembered, a different key is refused', () => {
