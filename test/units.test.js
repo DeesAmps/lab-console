@@ -1180,6 +1180,10 @@ test('vpn: every rotate outcome is understood', () => {
   assert.deepEqual(parseRotate(1, 'no such config: ../etc\n'), { ok: false, error: 'The switch failed.' });
   assert.deepEqual(parseRotate(1, `[!] ${'x'.repeat(300)}\n`), { ok: false, error: 'x'.repeat(200) });
   assert.deepEqual(parseRotate(1, '\n  \n'), { ok: false, error: 'The switch failed.' });
+  // Text sent to the page is cut at 200 characters, like a reason.
+  const long = 'x'.repeat(300);
+  assert.deepEqual(parseRotate(0, `[*] egress IP: ${long} -> ${long}  (${long})\n`), { ok: true, from: 'x'.repeat(200), to: 'x'.repeat(200), name: 'x'.repeat(200), note: '' });
+  assert.deepEqual(parseRotate(0, `${long} is already the active server\n`), { ok: true, unchanged: true, name: 'x'.repeat(200) });
   // Exit 0 that says neither where it went nor that it stayed is not taken as a success, but it most likely switched.
   assert.deepEqual(parseRotate(0, 'something else\n'), { ok: false, unknown: true, error: 'The switch ended without saying which server it is on.' });
   // A script-reported failure is not marked unknown.
@@ -1187,10 +1191,12 @@ test('vpn: every rotate outcome is understood', () => {
 });
 
 test('vpn: the rotate wrapper is one fixed line, and a bad name or script cannot be put into it', () => {
+  // The old log is removed first and the new one is private: if mkdir or the redirect fails, no earlier run's
+  // [!] line is printed as this run's reason.
   assert.equal(rotateCommand(SCRIPT),
-    'mkdir -p ~/.cache/lab-console && /s/vpn.sh rotate > ~/.cache/lab-console/vpn-rotate.log 2>&1; code=$?; cat ~/.cache/lab-console/vpn-rotate.log; exit $code');
+    'mkdir -p ~/.cache/lab-console && rm -f ~/.cache/lab-console/vpn-rotate.log && umask 077 && /s/vpn.sh rotate > ~/.cache/lab-console/vpn-rotate.log 2>&1; code=$?; cat ~/.cache/lab-console/vpn-rotate.log 2>/dev/null; exit $code');
   assert.equal(rotateCommand(SCRIPT, 'us-chi'),
-    'mkdir -p ~/.cache/lab-console && /s/vpn.sh rotate us-chi > ~/.cache/lab-console/vpn-rotate.log 2>&1; code=$?; cat ~/.cache/lab-console/vpn-rotate.log; exit $code');
+    'mkdir -p ~/.cache/lab-console && rm -f ~/.cache/lab-console/vpn-rotate.log && umask 077 && /s/vpn.sh rotate us-chi > ~/.cache/lab-console/vpn-rotate.log 2>&1; code=$?; cat ~/.cache/lab-console/vpn-rotate.log 2>/dev/null; exit $code');
   for (const name of ['us-chi; reboot', 'US-CHI', '../x', '', 'a'.repeat(33), 'us chi', 'up\n', null, 42]) {
     assert.throws(() => rotateCommand(SCRIPT, name), undefined, String(name));
   }
@@ -1374,6 +1380,16 @@ test('vpn: one switch at a time, and the lock outlives a timeout', async () => {
   assert.equal((await vpn.rotate('pi')).ok, true);
 });
 
+test('vpn: the status line after a lost switch is cut at 200 characters', async () => {
+  const remote = vpnRemote();
+  const vpn = new Vpn(VPN_CONFIG, remote);
+  remote.answers.rotate = async () => ({ code: null, stdout: '', ended: false });
+  remote.answers.status = async () => ({ code: 0, stdout: `[*] egress IP: ${'9'.repeat(300)}\n`, ended: true });
+  const { status } = await vpn.rotate('pi2');
+  assert.equal(status, `egress IP: ${'9'.repeat(189)}`);
+  assert.equal(status.length, 200);
+});
+
 test('vpn: an end seen while status runs after a lost switch does not free the lock', async () => {
   let clock = 5_000_000;
   const remote = vpnRemote();
@@ -1433,6 +1449,8 @@ test('vpn: only the four commands can be formed', async () => {
   // Every command any vpn test sent, refused calls included.
   const names = parseList(LIST_TEXT).servers;
   const allowed = new Set([`${SCRIPT} list`, `${SCRIPT} ip`, `${SCRIPT} status`, rotateCommand(SCRIPT), ...names.map((n) => rotateCommand(SCRIPT, n))]);
+  const wrapper = (run) => `mkdir -p ~/.cache/lab-console && rm -f ~/.cache/lab-console/vpn-rotate.log && umask 077 && ${run} > ~/.cache/lab-console/vpn-rotate.log 2>&1; code=$?; cat ~/.cache/lab-console/vpn-rotate.log 2>/dev/null; exit $code`;
+  assert.deepEqual([...allowed].filter((c) => c.includes(' rotate')), [wrapper(`${SCRIPT} rotate`), ...names.map((n) => wrapper(`${SCRIPT} rotate ${n}`))]);
   assert.ok(vpnCommands.length > 20);
   for (const command of vpnCommands) {
     assert.ok(allowed.has(command), command);
