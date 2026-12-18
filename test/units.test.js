@@ -1079,12 +1079,26 @@ test('dash: uptime in days, hours or minutes', () => {
 
 test('dash: sparkline points, with a missing sample breaking the line', () => {
   assert.deepEqual(dash.sparkPoints([0, 50, null, 100], 100, 20, 100), ['0,20 33.3,10', '100,0']);
-  assert.deepEqual(dash.sparkPoints([null, 10, 20], 100, 20, 20), ['50,10 100,0']);
+  // The history there is fills the width: leading samples not known yet (the first CPU figure needs a previous
+  // sample) are left out, so the first known one is at the left edge.
+  assert.deepEqual(dash.sparkPoints([null, 10, 20], 100, 20, 20), ['0,10 100,0']);
+  assert.deepEqual(dash.sparkPoints([null, null, 0, 5, 10], 160, 26, 10), ['0,26 80,13 160,0']);
+  assert.deepEqual(dash.sparkPoints([null, 1, null, 1], 100, 20, 1), ['0,0', '100,0']);
   // Above the top is drawn at the top; a single sample sits at the right edge.
   assert.deepEqual(dash.sparkPoints([150], 120, 22, 100), ['120,0']);
+  assert.deepEqual(dash.sparkPoints([null, 150], 120, 22, 100), ['120,0']);
   assert.deepEqual(dash.sparkPoints([0, 0], 120, 22, 0), ['0,22 120,22']);
   assert.deepEqual(dash.sparkPoints([], 120, 22, 100), []);
   assert.deepEqual(dash.sparkPoints([null, null], 120, 22, 100), []);
+});
+
+test('dash: the area under a sparkline closes each run down to the bottom', () => {
+  assert.deepEqual(dash.sparkArea([0, 50, null, 100, 100], 100, 20, 100), ['0,20 25,10 25,20 0,20', '75,0 100,0 100,20 75,20']);
+  assert.deepEqual(dash.sparkArea([null, 10, 20], 100, 20, 20), ['0,10 100,0 100,20 0,20']);
+  // A run of one sample has no area.
+  assert.deepEqual(dash.sparkArea([5], 100, 20, 10), []);
+  assert.deepEqual(dash.sparkArea([1, null, 1], 100, 20, 1), []);
+  assert.deepEqual(dash.sparkArea([], 100, 20, 10), []);
 });
 
 test('dash: hot figures from 90 %, temperatures from 85 °C', () => {

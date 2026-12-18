@@ -89,13 +89,13 @@ main { flex: 1; min-width: 0; position: relative; }
 #machines:empty { display: none; }
 #machines { display: flex; flex-wrap: wrap; gap: 12px; }
 #machines.stale .machine { opacity: 0.6; }
-.machine { flex: 1 1 340px; min-width: 0; max-width: 560px; display: flex; flex-direction: column; }
+.machine { flex: 1 1 380px; min-width: 0; max-width: 560px; display: flex; flex-direction: column; }
 .machine .card-head h2 { flex: none; }
 .machine.off { background: var(--bg); color: var(--muted); }
 .m-body { padding: 6px 14px 4px; font-variant-numeric: tabular-nums; }
 .m-row {
   display: grid;
-  grid-template-columns: 3.5em minmax(0, 1fr) 120px; /* label, value, graph: the same in every row and card */
+  grid-template-columns: 3.5em minmax(0, 1fr) 160px; /* label, value, graph: the same in every row and card */
   align-items: center;
   gap: 12px;
   min-height: 28px;
@@ -108,12 +108,13 @@ main { flex: 1; min-width: 0; position: relative; }
 .spark circle.line { fill: var(--accent); stroke: none; }
 .spark .line.second { stroke: var(--muted); }
 .spark circle.line.second { fill: var(--muted); }
+.spark .area { fill: var(--accent); fill-opacity: 0.15; stroke: none; }
+.spark .area.second { fill: var(--muted); }
 .m-foot { padding: 6px 0 2px; color: var(--muted); }
 .m-note { margin: 4px 0 6px; color: var(--muted); overflow-wrap: anywhere; }
 .m-notice { margin: 2px 0 4px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.m-vpn { padding: 0 14px; }
+.m-vpn { padding: 6px 14px 0; border-top: 1px solid var(--line); }
 .m-vpn:empty { display: none; }
-.m-vpn { padding-top: 6px; border-top: 1px solid var(--line); }
 .vpn-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .vpn-status { margin-right: auto; min-width: 0; overflow-wrap: anywhere; }
 .vpn-controls { display: flex; gap: 6px; }

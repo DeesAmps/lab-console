@@ -156,13 +156,13 @@
 // A card whose machine has a VPN script also gets a VPN row, asked for when the Dashboard is shown and every 60 s. ----
 (() => {
   const { el } = LabConsole;
-  const { bytes, rate, percent, uptime, sparkPoints, notReachable, hot, pollTrouble, vpnQuestion, vpnResult, vpnAfterSwitch, vpnChoices } = LabDash;
+  const { bytes, rate, percent, uptime, sparkPoints, sparkArea, notReachable, hot, pollTrouble, vpnQuestion, vpnResult, vpnAfterSwitch, vpnChoices } = LabDash;
   const container = document.getElementById('machines');
   const SVG = 'http://www.w3.org/2000/svg';
   const EVERY = 5000;
   const VPN_EVERY = 60000;
-  const SPARK_W = 120;
-  const SPARK_H = 24;
+  const SPARK_W = 160;
+  const SPARK_H = 28;
   const cards = new Map(); // host id -> { card, dot, body, vpnBox, vpn } (vpn is the row's controller once made)
   let shown = false;
   let polling = false;
@@ -175,7 +175,10 @@
   /** A piece of a figure; drawn in the warning colour when hot. */
   const part = (text, isHot = false) => el('span', { className: isHot ? 'hot' : '', textContent: text });
 
-  /** An inline SVG graph of one or more histories on the same scale; the first is drawn in the accent colour. */
+  /**
+   * An inline SVG graph of one or more histories on the same scale, each a line over a lightly filled area;
+   * the first is drawn in the accent colour.
+   */
   function spark(series, max) {
     const svg = document.createElementNS(SVG, 'svg');
     svg.setAttribute('class', 'spark');
@@ -184,6 +187,14 @@
     // One unit of room above and below, so a line at 0 or at the top is not cut in half.
     svg.setAttribute('viewBox', `0 -1 ${SPARK_W} ${SPARK_H}`);
     svg.setAttribute('aria-hidden', 'true');
+    series.forEach((values, i) => {
+      for (const points of sparkArea(values, SPARK_W, SPARK_H - 2, max)) {
+        const area = document.createElementNS(SVG, 'polygon');
+        area.setAttribute('points', points);
+        area.setAttribute('class', i === 0 ? 'area' : 'area second');
+        svg.append(area);
+      }
+    });
     series.forEach((values, i) => {
       for (const points of sparkPoints(values, SPARK_W, SPARK_H - 2, max)) {
         let shape;

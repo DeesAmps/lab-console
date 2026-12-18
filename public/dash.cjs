@@ -96,25 +96,42 @@
   const coord = (n) => String(Math.round(n * 10) / 10);
 
   /**
-   * SVG polyline points for a history, oldest at the left and newest at the right edge, 0 at the bottom and max at the
-   * top. A null sample breaks the line: one string per unbroken run.
+   * The points of a history, one list of [x, y] per unbroken run. Whatever history there is fills the width: the
+   * first known sample is at the left edge (samples not known yet at the start are left out), the newest at the right,
+   * 0 at the bottom and max at the top. A null sample breaks the line. A single sample sits at the right edge.
    */
-  function sparkPoints(values, width, height, max) {
+  function sparkRuns(values, width, height, max) {
     const top = max > 0 ? max : 1;
-    const step = values.length > 1 ? width / (values.length - 1) : 0;
+    const first = values.findIndex(known);
+    const shown = first < 0 ? [] : values.slice(first);
+    const step = shown.length > 1 ? width / (shown.length - 1) : 0;
     const runs = [];
     let run = null;
-    values.forEach((v, i) => {
+    shown.forEach((v, i) => {
       if (!known(v)) {
         run = null;
         return;
       }
       if (!run) runs.push((run = []));
-      const x = values.length > 1 ? i * step : width;
+      const x = shown.length > 1 ? i * step : width;
       const y = height - (Math.min(Math.max(v, 0), top) / top) * height;
-      run.push(`${coord(x)},${coord(y)}`);
+      run.push([x, y]);
     });
-    return runs.map((r) => r.join(' '));
+    return runs;
+  }
+
+  const join = (points) => points.map(([x, y]) => `${coord(x)},${coord(y)}`).join(' ');
+
+  /** SVG polyline points for a history: one string per unbroken run. */
+  function sparkPoints(values, width, height, max) {
+    return sparkRuns(values, width, height, max).map(join);
+  }
+
+  /** SVG polygon points for the area under each run of two or more samples, down to the bottom. */
+  function sparkArea(values, width, height, max) {
+    return sparkRuns(values, width, height, max)
+      .filter((run) => run.length > 1)
+      .map((run) => join([...run, [run.at(-1)[0], height], [run[0][0], height]]));
   }
 
   /** What a card says for a machine that is not reachable: why, if known, and when it was last seen, if ever. */
@@ -174,7 +191,7 @@
     return servers.filter((name) => name !== info.active);
   }
 
-  const api = { endpointView, spending, startQuestion, pollTrouble, minutes, bytes, rate, percent, uptime, sparkPoints, notReachable, hot, vpnQuestion, vpnResult, vpnAfterSwitch, vpnChoices };
+  const api = { endpointView, spending, startQuestion, pollTrouble, minutes, bytes, rate, percent, uptime, sparkPoints, sparkArea, notReachable, hot, vpnQuestion, vpnResult, vpnAfterSwitch, vpnChoices };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.LabDash = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
