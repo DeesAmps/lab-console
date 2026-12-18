@@ -577,6 +577,47 @@ test('monitor: a late sample still running on the machine holds back the next on
   assert.equal(asked.filter((h) => h === 'box').length, 3);
 });
 
+test('monitor: a machine whose samples stop arriving is down after 3 misses, until one arrives', async () => {
+  const remote = fakeRemote();
+  let clock = 1000;
+  const monitor = new Monitor({ hosts: [{ id: 'box', label: 'Box' }] }, remote, { now: () => clock });
+  await monitor.tick();
+  const { lastSeen, latest } = monitor.snapshot().box;
+  assert.equal(lastSeen, 1000);
+
+  // Late, then skipped twice while that late one still runs: three samples that did not arrive.
+  remote.answer = async () => ({ code: null, stdout: '', ended: false });
+  const ups = [];
+  for (let i = 0; i < 3; i++) {
+    clock += 5000;
+    await monitor.tick();
+    ups.push(monitor.snapshot().box.up);
+  }
+  assert.deepEqual(ups, [true, true, false]);
+  assert.equal(remote.calls, 2);
+  assert.equal(monitor.snapshot().box.lastSeen, lastSeen);
+  assert.deepEqual(monitor.snapshot().box.latest, latest);
+
+  // Three late answers in a row (each ended on the machine before the next tick) count the same.
+  remote.onEnd();
+  remote.answer = async () => ({ code: 0, stdout: WITH_GPU, ended: true });
+  await monitor.tick();
+  assert.equal(monitor.snapshot().box.up, true);
+  remote.answer = async () => {
+    const onEnd = remote.onEnd;
+    setImmediate(onEnd);
+    return { code: null, stdout: '', ended: false };
+  };
+  const again = [];
+  for (let i = 0; i < 3; i++) {
+    await monitor.tick();
+    await new Promise((resolve) => setImmediate(resolve));
+    again.push(monitor.snapshot().box.up);
+  }
+  assert.deepEqual(again, [true, true, false]);
+  assert.equal(remote.calls, 6);
+});
+
 test('monitor: start samples at once and on every interval, stop ends it', async () => {
   const remote = fakeRemote();
   const monitor = new Monitor({ hosts: [{ id: 'box', label: 'Box' }] }, remote, { intervalMs: 10 });
@@ -729,6 +770,39 @@ test('remote: the wait after a failure starts at 5 s, doubles to 60 s, and a suc
   assert.equal(await tryAt(300000), true);
   assert.equal(await tryAt(304999), false);
   assert.equal(await tryAt(305000), true);
+  remote.close();
+});
+
+test('remote: the timeout also covers a channel that never opens', async () => {
+  const client = fakeClient();
+  const opening = [];
+  client.exec = (command, cb) => opening.push(cb); // a half-dead connection: no answer to the channel request
+  const remote = new Remote(remoteConfig, null, async () => client);
+
+  // Never opened in time: answered as not finished; when the stream does arrive late, its close is still reported.
+  let ends = 0;
+  assert.deepEqual(await remote.exec('box', 'late', { timeoutMs: 20, onEnd: () => ends++ }), { code: null, stdout: '', ended: false });
+  const stream = new EventEmitter();
+  stream.stderr = { resume: () => {} };
+  opening[0](null, stream);
+  stream.emit('data', Buffer.from('ignored'));
+  assert.equal(ends, 0);
+  stream.emit('close');
+  assert.equal(ends, 1);
+
+  // Refused after the answer was given: nothing runs, so that is the end too.
+  let refusedEnds = 0;
+  assert.equal((await remote.exec('box', 'late', { timeoutMs: 20, onEnd: () => refusedEnds++ })).ended, false);
+  opening[1](new Error('No response from server'));
+  assert.equal(refusedEnds, 1);
+
+  // Refused before the timeout: one rejection, at once, and the timer does not fire later.
+  const refused = remote.exec('box', 'x', { timeoutMs: 20 });
+  await new Promise((resolve) => setImmediate(resolve));
+  opening[2](new Error('open failed'));
+  opening[2](new Error('open failed again'));
+  await assert.rejects(refused, /Box did not run the command: open failed$/);
+  await new Promise((resolve) => setTimeout(resolve, 30));
   remote.close();
 });
 
