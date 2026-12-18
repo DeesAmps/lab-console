@@ -13,6 +13,8 @@ import { loadConfig } from './lib/config.js';
 import { Endpoints } from './lib/endpoint.js';
 import { Files } from './lib/files.js';
 import { HostKeys } from './lib/hostkeys.js';
+import { Monitor } from './lib/monitor.js';
+import { Remote } from './lib/remote.js';
 import { sshOptions } from './lib/ssh.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -45,7 +47,10 @@ export function reachable(host, port, timeoutMs = 1500) {
 // An endpoint name as Hugging Face allows them; anything else is refused before the registry is asked.
 const ENDPOINT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
-export function createApp(config, { secret = newSecret(), hostKeys, endpoints = null, files = new Files(config, hostKeys), reveal = openFolder } = {}) {
+// What a machine looks like with no monitor to ask.
+const NO_FIGURES = { up: false, lastSeen: null, available: true, latest: null, history: { at: [], cpu: [], mem: [], down: [], up: [], gpus: [] } };
+
+export function createApp(config, { secret = newSecret(), hostKeys, endpoints = null, files = new Files(config, hostKeys), reveal = openFolder, monitor = null, remote = null } = {}) {
   const port = config.port;
   const send = (res, status, body, type = 'text/plain; charset=utf-8', extra = {}) => {
     res.writeHead(status, {
@@ -60,12 +65,23 @@ export function createApp(config, { secret = newSecret(), hostKeys, endpoints = 
   };
   const json = (res, status, value) => send(res, status, JSON.stringify(value), 'application/json');
 
+  const snapshot = () => (monitor ? monitor.snapshot() : {});
+
   async function state(fresh = false) {
+    const snap = snapshot();
+    // A machine the monitor is talking to is up; otherwise its SSH port is tried.
+    const up = async (h) => Boolean(snap[h.id]?.up) || (await reachable(h.host, h.port));
     const [hosts, rows] = await Promise.all([
-      Promise.all(config.hosts.map(async (h) => ({ id: h.id, label: h.label, up: await reachable(h.host, h.port) }))),
+      Promise.all(config.hosts.map(async (h) => ({ id: h.id, label: h.label, up: await up(h) }))),
       endpoints ? endpoints.all({ fresh }) : [],
     ]);
     return { hosts, endpoints: rows };
+  }
+
+  /** The Dashboard's figures for every machine, in config order. */
+  function metrics() {
+    const snap = snapshot();
+    return { hosts: config.hosts.map((h) => ({ id: h.id, label: h.label, vpn: Boolean(h.vpn), ...(snap[h.id] || NO_FIGURES) })) };
   }
 
   /** The endpoint name from the path, decoded, or null when it is not a plain name. */
@@ -99,6 +115,7 @@ export function createApp(config, { secret = newSecret(), hostKeys, endpoints = 
       return send(res, 200, fs.readFileSync(path.join(ROOT, file)), type);
     }
     if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, await state(url.searchParams.get('fresh') === '1'));
+    if (req.method === 'GET' && url.pathname === '/api/metrics') return json(res, 200, metrics());
 
     const action = /^\/api\/endpoint\/([^/]+)\/(pause|resume)$/.exec(url.pathname);
     if (req.method === 'POST' && action) {
@@ -248,7 +265,11 @@ export function createApp(config, { secret = newSecret(), hostKeys, endpoints = 
     ssh.connect(options);
   }
 
-  server.on('close', () => files.close());
+  server.on('close', () => {
+    files.close();
+    monitor?.stop();
+    remote?.close();
+  });
   return { server, secret, state };
 }
 
@@ -267,11 +288,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.error(e.message);
     process.exit(1);
   }
-  const app = createApp(config, {
-    hostKeys: new HostKeys(path.join(ROOT, 'known-hosts.json')),
-    endpoints: new Endpoints(config),
-  });
+  const hostKeys = new HostKeys(path.join(ROOT, 'known-hosts.json'));
+  const remote = new Remote(config, hostKeys);
+  const monitor = new Monitor(config, remote);
+  const app = createApp(config, { hostKeys, endpoints: new Endpoints(config), monitor, remote });
   app.server.listen(config.port, '127.0.0.1', () => {
+    monitor.start();
     const link = `http://127.0.0.1:${config.port}/?k=${app.secret}`;
     console.log(`Lab console is running. Open:\n  ${link}\nClose this window to stop it.`);
     if (!process.argv.includes('--no-open')) {

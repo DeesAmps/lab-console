@@ -903,3 +903,54 @@ test('dash: spending now adds the billing prices and marks unpriced ones', () =>
   assert.deepEqual(spending([ep('paused'), small('scaledToZero'), ep('offline', { name: 'y', billing: false })]), { perHour: 0, unpriced: false, tone: 'idle', text: 'endpoints idle' });
   assert.deepEqual(spending([]), { perHour: 0, unpriced: false, tone: 'idle', text: 'endpoints idle' });
 });
+
+const dash = createRequire(import.meta.url)('../public/dash.cjs');
+const GB = 1024 ** 3;
+
+test('dash: sizes and rates in plain units, a dash when the figure is missing', () => {
+  assert.equal(dash.bytes(512), '512 B');
+  assert.equal(dash.bytes(1536), '1.5 KB');
+  assert.equal(dash.bytes(11.2 * GB), '11.2 GB');
+  assert.equal(dash.bytes(500 * GB), '500.0 GB');
+  assert.equal(dash.bytes(null), '–');
+  assert.equal(dash.rate(2 * 1024 * 1024), '2.0 MB/s');
+  assert.equal(dash.rate(0), '0 B/s');
+  assert.equal(dash.rate(null), '–');
+});
+
+test('dash: percent of a whole, null when it cannot be told', () => {
+  assert.equal(dash.percent(1, 4), 25);
+  assert.equal(dash.percent(11, 32), 34.375);
+  assert.equal(dash.percent(1, 0), null);
+  assert.equal(dash.percent(null, 4), null);
+  assert.equal(dash.percent(4, null), null);
+});
+
+test('dash: uptime in days, hours or minutes', () => {
+  assert.equal(dash.uptime(12 * 86400 + 5000.5), '12 d');
+  assert.equal(dash.uptime(5 * 3600 + 100), '5 h');
+  assert.equal(dash.uptime(12 * 60 + 30), '12 min');
+  assert.equal(dash.uptime(20), '0 min');
+  assert.equal(dash.uptime(null), '–');
+});
+
+test('dash: sparkline points, with a missing sample breaking the line', () => {
+  assert.deepEqual(dash.sparkPoints([0, 50, null, 100], 100, 20, 100), ['0,20 33.3,10', '100,0']);
+  assert.deepEqual(dash.sparkPoints([null, 10, 20], 100, 20, 20), ['50,10 100,0']);
+  // Above the top is drawn at the top; a single sample sits at the right edge.
+  assert.deepEqual(dash.sparkPoints([150], 120, 22, 100), ['120,0']);
+  assert.deepEqual(dash.sparkPoints([0, 0], 120, 22, 0), ['0,22 120,22']);
+  assert.deepEqual(dash.sparkPoints([], 120, 22, 100), []);
+  assert.deepEqual(dash.sparkPoints([null, null], 120, 22, 100), []);
+});
+
+test('dash: hot figures from 90 %, temperatures from 85 °C', () => {
+  for (const kind of ['cpu', 'mem', 'disk', 'gpumem']) {
+    assert.equal(dash.hot(kind, 89.9), false, kind);
+    assert.equal(dash.hot(kind, 90), true, kind);
+  }
+  assert.equal(dash.hot('temp', 84), false);
+  assert.equal(dash.hot('temp', 85), true);
+  assert.equal(dash.hot('cpu', null), false);
+  assert.equal(dash.hot('net', 99), false);
+});

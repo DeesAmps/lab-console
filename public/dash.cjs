@@ -1,4 +1,4 @@
-// What the Dashboard says about endpoints: badge, detail, button and the spending total.
+// What the Dashboard says about endpoints (badge, detail, button, spending total) and how it writes machine figures.
 // Loaded by the page and by the tests.
 (function (root) {
   const MOVING = ['initializing', 'pending', 'updating'];
@@ -49,7 +49,68 @@
     return { perHour, unpriced, tone, text };
   }
 
-  const api = { endpointView, spending, startQuestion, minutes };
+  // ---- Machine figures ----
+  const NONE = '–';
+  const known = (n) => typeof n === 'number' && Number.isFinite(n);
+  const UNITS = ['KB', 'MB', 'GB', 'TB'];
+
+  /** A size in bytes: "512 B", "1.5 KB", "11.2 GB". */
+  function bytes(n) {
+    if (!known(n)) return NONE;
+    if (Math.abs(n) < 1024) return `${Math.round(n)} B`;
+    let value = n / 1024;
+    let unit = 0;
+    while (Math.abs(value) >= 1024 && unit < UNITS.length - 1) {
+      value /= 1024;
+      unit++;
+    }
+    return `${value.toFixed(1)} ${UNITS[unit]}`;
+  }
+
+  /** Bytes per second: "2.0 MB/s". */
+  const rate = (n) => (known(n) ? `${bytes(n)}/s` : NONE);
+
+  /** part as a percent of whole, or null when either is missing or whole is not above 0. */
+  const percent = (part, whole) => (known(part) && known(whole) && whole > 0 ? (100 * part) / whole : null);
+
+  /** How long a machine has been up: "12 d", "5 h", "12 min". */
+  function uptime(seconds) {
+    if (!known(seconds)) return NONE;
+    if (seconds >= 86400) return `${Math.floor(seconds / 86400)} d`;
+    if (seconds >= 3600) return `${Math.floor(seconds / 3600)} h`;
+    return `${Math.floor(seconds / 60)} min`;
+  }
+
+  const coord = (n) => String(Math.round(n * 10) / 10);
+
+  /**
+   * SVG polyline points for a history, oldest at the left and newest at the right edge, 0 at the bottom and max at the
+   * top. A null sample breaks the line: one string per unbroken run.
+   */
+  function sparkPoints(values, width, height, max) {
+    const top = max > 0 ? max : 1;
+    const step = values.length > 1 ? width / (values.length - 1) : 0;
+    const runs = [];
+    let run = null;
+    values.forEach((v, i) => {
+      if (!known(v)) {
+        run = null;
+        return;
+      }
+      if (!run) runs.push((run = []));
+      const x = values.length > 1 ? i * step : width;
+      const y = height - (Math.min(Math.max(v, 0), top) / top) * height;
+      run.push(`${coord(x)},${coord(y)}`);
+    });
+    return runs.map((r) => r.join(' '));
+  }
+
+  const HOT = { cpu: 90, mem: 90, disk: 90, gpumem: 90, temp: 85 };
+
+  /** True when a figure should be drawn in the warning colour. */
+  const hot = (kind, value) => known(value) && Object.hasOwn(HOT, kind) && value >= HOT[kind];
+
+  const api = { endpointView, spending, startQuestion, minutes, bytes, rate, percent, uptime, sparkPoints, hot };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.LabDash = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

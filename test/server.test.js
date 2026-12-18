@@ -7,12 +7,19 @@ import { WebSocket } from 'ws';
 import { createApp } from '../server.js';
 
 // A config whose machine is a closed local port, so nothing real is contacted.
-function start(t) {
+function start(t, more = {}) {
   return new Promise((resolve) => {
     const probe = http.createServer().listen(0, '127.0.0.1', () => {
       const port = probe.address().port;
       probe.close(() => {
-        const config = { port, downloads: path.join(os.tmpdir(), 'labc-test-downloads'), hosts: [{ id: 'box', label: 'Box', host: '127.0.0.1', port: 1, username: 'me', keyFile: 'missing' }] };
+        const config = {
+          port,
+          downloads: path.join(os.tmpdir(), 'labc-test-downloads'),
+          hosts: [
+            { id: 'box', label: 'Box', host: '127.0.0.1', port: 1, username: 'me', keyFile: 'missing', vpn: null },
+            ...(more.hosts || []),
+          ],
+        };
         const calls = [];
         const lists = [];
         const row = { name: 'model', label: 'Model', namespace: 'me', state: 'running', message: '', billing: true, pricePerHour: 2.5, discovered: false, stale: false, since: 1, actionable: true };
@@ -25,10 +32,10 @@ function start(t) {
             return { ...row, state: 'paused', billing: false };
           },
         };
-        const app = createApp(config, { secret: 'test-secret', endpoints, reveal: (folder) => calls.push(folder) });
+        const app = createApp(config, { secret: 'test-secret', endpoints, reveal: (folder) => calls.push(folder), monitor: more.monitor, remote: more.remote });
         app.server.listen(port, '127.0.0.1', () => {
           t.after(() => app.server.close());
-          resolve({ port, calls, lists, endpoints, base: `http://127.0.0.1:${port}` });
+          resolve({ port, calls, lists, endpoints, app, base: `http://127.0.0.1:${port}` });
         });
       });
     });
@@ -128,6 +135,66 @@ test('state lists every endpoint', async (t) => {
   assert.equal(body.endpoint, undefined);
   await request(port, { path: '/api/state?fresh=1', headers: cookie });
   assert.deepEqual(lists, [{ fresh: false }, { fresh: true }]);
+});
+
+/** A monitor that says what it is told to, and remembers being stopped. */
+function fakeMonitor(snap) {
+  return { stopped: 0, snapshot: () => snap, stop() { this.stopped++; } };
+}
+const figures = { at: 5000, cpu: 34, mem: { used: 11, total: 32 }, load: 1.2, uptime: 3600, net: { down: 2, up: 0.3 }, disk: { used: 61, total: 100 }, gpus: [] };
+const history = { at: [5000], cpu: [34], mem: [34.375], down: [2], up: [0.3], gpus: [] };
+
+test('metrics need the cookie', async (t) => {
+  const { port } = await start(t, { monitor: fakeMonitor({}) });
+  assert.equal((await request(port, { path: '/api/metrics' })).status, 403);
+});
+
+test('metrics: each machine is the monitor\'s snapshot with its id, label and whether it has a VPN', async (t) => {
+  const pi = { id: 'pi', label: 'Pi', host: '127.0.0.1', port: 1, username: 'me', keyFile: 'missing', vpn: { script: '/home/lab/vpn.sh' } };
+  const snap = {
+    box: { up: true, lastSeen: 5000, available: true, latest: figures, history },
+    pi: { up: false, lastSeen: null, available: true, latest: null, history: { at: [], cpu: [], mem: [], down: [], up: [], gpus: [] } },
+  };
+  const { port } = await start(t, { monitor: fakeMonitor(snap), hosts: [pi] });
+  const res = await request(port, { path: '/api/metrics', headers: cookie });
+  assert.equal(res.status, 200);
+  assert.match(res.headers['content-type'], /^application\/json/);
+  assert.deepEqual(JSON.parse(res.body), {
+    hosts: [
+      { id: 'box', label: 'Box', vpn: false, ...snap.box },
+      { id: 'pi', label: 'Pi', vpn: true, ...snap.pi },
+    ],
+  });
+});
+
+test('metrics without a monitor: every machine is down with no figures', async (t) => {
+  const { port } = await start(t);
+  const body = JSON.parse((await request(port, { path: '/api/metrics', headers: cookie })).body);
+  assert.equal(body.hosts.length, 1);
+  const [box] = body.hosts;
+  assert.equal(box.id, 'box');
+  assert.equal(box.label, 'Box');
+  assert.equal(box.vpn, false);
+  assert.equal(box.up, false);
+  assert.equal(box.latest, null);
+  assert.equal(box.lastSeen, null);
+  assert.deepEqual(box.history.cpu, []);
+});
+
+test('state counts a machine the monitor reaches as up, without its own check', async (t) => {
+  // The machine's port 1 is closed, so only the monitor can make it up.
+  const { port } = await start(t, { monitor: fakeMonitor({ box: { up: true, lastSeen: 5000, available: true, latest: figures, history } }) });
+  const state = JSON.parse((await request(port, { path: '/api/state', headers: cookie })).body);
+  assert.deepEqual(state.hosts, [{ id: 'box', label: 'Box', up: true }]);
+});
+
+test('closing the server stops the monitor and closes the remote connections', async (t) => {
+  const monitor = fakeMonitor({});
+  const remote = { closed: 0, close() { this.closed++; } };
+  const { app } = await start(t, { monitor, remote });
+  await new Promise((resolve) => app.server.close(resolve));
+  assert.equal(monitor.stopped, 1);
+  assert.equal(remote.closed, 1);
 });
 
 function socket(port, headers, host = 'box') {

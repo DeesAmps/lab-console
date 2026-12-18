@@ -87,6 +87,33 @@ main { flex: 1; min-width: 0; position: relative; }
 #dashboard { display: flex; flex-direction: column; gap: 12px; padding: 16px; overflow-y: auto; }
 #dashboard[hidden] { display: none; }
 #machines:empty { display: none; }
+#machines { display: flex; flex-wrap: wrap; gap: 12px; }
+#machines.stale .machine { opacity: 0.6; }
+.machine { flex: 1 1 340px; min-width: 0; max-width: 560px; display: flex; flex-direction: column; }
+.machine .card-head h2 { flex: none; }
+.machine.off { background: var(--bg); color: var(--muted); }
+.m-body { padding: 6px 14px 4px; font-variant-numeric: tabular-nums; }
+.m-row {
+  display: grid;
+  grid-template-columns: 3.5em minmax(0, 1fr) 120px; /* label, value, graph: the same in every row and card */
+  align-items: center;
+  gap: 12px;
+  min-height: 28px;
+}
+.m-label { color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: 0.04em; }
+.m-value { display: flex; flex-wrap: wrap; gap: 0 10px; min-width: 0; white-space: nowrap; }
+.m-value .hot { color: var(--wait); font-weight: 600; }
+.spark { display: block; overflow: visible; }
+.spark .line { fill: none; stroke: var(--accent); stroke-width: 1.25; stroke-linejoin: round; stroke-linecap: round; }
+.spark circle.line { fill: var(--accent); stroke: none; }
+.spark .line.second { stroke: var(--muted); }
+.spark circle.line.second { fill: var(--muted); }
+.m-foot { padding: 6px 0 2px; color: var(--muted); }
+.m-note { margin: 4px 0 6px; color: var(--muted); }
+.m-vpn { padding: 0 14px; }
+.m-vpn:empty { display: none; }
+.m-actions { display: flex; gap: 8px; margin-top: auto; padding: 8px 14px 12px; }
+#dashboard .m-actions button { padding: 3px 12px; }
 .card { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .card-head { display: flex; align-items: center; gap: 12px; padding: 10px 12px 8px 14px; border-bottom: 1px solid var(--line); }
 .card-head h2 { flex: 1; margin: 0; font-size: 14px; font-weight: 600; }

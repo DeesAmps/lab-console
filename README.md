@@ -2,14 +2,23 @@
 
 A small local web page that keeps the terminals for your own machines in one place.
 Each machine opens as a browser tab with a real SSH terminal, already signed in with the
-key you use today. A Dashboard shows your Hugging Face Inference Endpoints and lets you
-start or pause each one, and the header shows what they cost right now, so a forgotten
-GPU does not keep billing.
+key you use today. A Dashboard shows how busy each machine is, and your Hugging Face
+Inference Endpoints with Start or Pause for each one; the header shows what they cost
+right now, so a forgotten GPU does not keep billing.
 
 ```
 ┌ Lab console ───────────────────────────────────────────────────┐
 │ [Dashboard] [server ● ×] [+]   [Files]               ● $2.50/h │
 ├────────────────────────────────────────────────────────────────┤
+│ ┌ server ● ─────────────────────────────┐                      │
+│ │ CPU   34%                    ▂▃▅▃▂▄▆▃ │                      │
+│ │ MEM   11.2 GB / 32.0 GB      ▅▅▅▆▆▆▆▆ │                      │
+│ │ DISK  61% of 500.0 GB                 │                      │
+│ │ NET   ↓ 2.0 MB/s  ↑ 0.3 MB/s ▁▁▃▁▁▂▁▁ │                      │
+│ │ GPU   78%  19.0 GB / 24.0 GB  71°C ▆▇ │                      │
+│ │ up 12 d · load 1.20                   │                      │
+│ │ [Terminal] [Files]                    │                      │
+│ └───────────────────────────────────────┘                      │
 │ ┌ Endpoints ──────────────────────── spending now: $2.50/h ⟳ ┐ │
 │ │ small-model   ready      $2.50/h            [Pause]        │ │
 │ │ big-model     paused     $11.00/h  [Start · $11.00/h]      │ │
@@ -24,7 +33,8 @@ GPU does not keep billing.
   colours, full-screen programs such as `tmux` and `htop` all work.
 - **No typing of credentials.** The server process reads your existing SSH key files
   and connects for you. Keys and tokens never reach the browser.
-- **Machine status.** A dot per machine shows whether its SSH port answers.
+- **Machine figures.** A card per machine with CPU, memory, disk, network and GPU use,
+  and graphs of the last ten minutes. See below.
 - **Endpoint control.** Every Hugging Face Inference Endpoint in your accounts, with
   Start or Pause for each and the total spent per hour. See below.
 - **Reconnect.** When a session ends, press Enter in its tab to connect again.
@@ -39,6 +49,33 @@ is greyed out while the Dashboard shows.
 
 The header's total, `$2.50/h` or `endpoints idle`, is visible from every tab; click it to
 come back to the Dashboard.
+
+Above the Endpoints card there is a card for each machine in `config.json`:
+
+- **CPU**, **MEM**, **NET** and one **GPU** row per graphics card, each with its current
+  figure and a small graph of the last ten minutes (120 samples, one every 5 s). The NET
+  graph draws download in blue and upload in grey. A GPU row appears only on a machine
+  where `nvidia-smi` answers; hover it for the card's name.
+- **DISK** (the root filesystem), how long the machine has been up, and its load.
+- **Terminal** selects the machine's terminal tab, or opens one. **Files** does the same
+  and opens the Files panel beside it.
+
+A figure at 90 % or more (CPU, memory, disk, GPU memory), or a GPU at 85 °C or more, is
+drawn in amber. A figure the machine did not report shows as `–`.
+
+The figures come from one SSH connection per machine, made with the same key and pinned
+host key as the terminals and kept open. Every 5 s it runs one fixed command that reads
+`/proc`, `df` and `nvidia-smi`. Nothing is installed on the machines, and it is one login
+for as long as the connection holds, not one per sample. The page asks for new figures only while the Dashboard
+is the shown tab and the browser tab is not hidden; the server keeps sampling meanwhile,
+so the graphs are full when you come back.
+
+A machine that does not answer gets a grey card saying `not reachable · last seen 14:05`
+(or just `not reachable` if it never answered since the console started), and its old
+figures are not shown. Its Terminal and Files buttons stay, so you can try it. A machine
+whose answer has no readable figures says `figures are not available for this machine`.
+Its `+` menu dot is green while this connection is open, and otherwise shows whether its
+SSH port answers.
 
 ## Endpoints
 
@@ -153,7 +190,8 @@ npm test
 ```
 
 The tests cover the access checks, config validation, host-key pinning, paste cleaning,
-file naming, the endpoint client and how each endpoint state is shown. They start the server on a free local port and contact nothing outside it.
+file naming, the endpoint client and how each endpoint state is shown, how a machine's
+figures are read and written, and the commands kept connections run. They start the server on a free local port and contact nothing outside it.
 
 ## Layout
 
@@ -166,10 +204,12 @@ file naming, the endpoint client and how each endpoint state is shown. They star
 | `lib/ssh.js` | How every SSH connection is made: key file and pinned host key |
 | `lib/files.js` | Listing remote folders and copying a file here, over SFTP |
 | `lib/endpoint.js` | Hugging Face endpoints: discovery, status, pause, resume |
+| `lib/remote.js` | One kept SSH connection per machine, for running fixed commands on it |
+| `lib/monitor.js` | The sample command run every 5 s, reading its answer into figures, and the last ten minutes of them |
 | `public/` | The page: tabs, terminals, Dashboard |
 | `public/app.js` | Tabs, terminals, copy and paste, Files panel |
-| `public/dashboard.js` | The Dashboard: the Endpoints card and the header total |
-| `public/dash.cjs` | What each endpoint state is shown as, and the spending total; shared by the page and the tests |
+| `public/dashboard.js` | The Dashboard: the machine cards, the Endpoints card and the header total |
+| `public/dash.cjs` | What each endpoint state is shown as, the spending total, and how machine figures and graphs are written; shared by the page and the tests |
 | `public/paste.cjs` | What a paste may contain; shared by the page and the tests |
 
 Built with [xterm.js](https://xtermjs.org/), [ssh2](https://github.com/mscdex/ssh2) and

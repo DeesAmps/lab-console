@@ -392,16 +392,10 @@
     newButton.setAttribute('aria-expanded', String(show));
   }
 
-  async function refresh() {
-    try {
-      const res = await fetch('/api/state');
-      if (!res.ok) return;
-      const state = await res.json();
-      hosts = state.hosts;
-      renderMenu();
-    } catch {
-      // The console was closed; the terminals already say so.
-    }
+  /** The machines for the + menu, with their up/down dots. dashboard.js hands them over from its /api/state poll. */
+  function setHosts(list) {
+    hosts = list;
+    renderMenu();
   }
 
   newButton.addEventListener('click', () => toggleMenu());
@@ -409,17 +403,19 @@
   document.addEventListener('keydown', (e) => e.key === 'Escape' && toggleMenu(false));
   window.addEventListener('resize', () => active?.fit.fit());
 
-  /** Selects the machine's existing terminal tab, or opens one. */
-  function openTerminal(hostId) {
+  /**
+   * Selects the machine's existing terminal tab, or opens one. label names the tab when the machine is not in the
+   * + menu's list yet (the Dashboard can show a machine before the first /api/state answer).
+   */
+  function openTerminal(hostId, label = hostId) {
     const existing = sessions.find((s) => s.host.id === hostId);
     if (existing) return select(existing);
-    const host = hosts.find((h) => h.id === hostId);
-    if (host) open(host);
+    open(hosts.find((h) => h.id === hostId) || { id: hostId, label });
   }
 
   /** Shows the machine's terminal, as openTerminal does, with the Files panel open beside it. */
-  function openFiles(hostId) {
-    openTerminal(hostId);
+  function openFiles(hostId, label = hostId) {
+    openTerminal(hostId, label);
     if (active?.host.id === hostId) toggleFiles(true);
   }
 
@@ -429,10 +425,8 @@
     fn(!active);
   }
 
-  window.LabConsole = { el, toast, hosts: () => hosts, openTerminal, openFiles, onShow };
+  window.LabConsole = { el, toast, hosts: () => hosts, setHosts, openTerminal, openFiles, onShow };
 
   // The page starts on the Dashboard; terminals are opened from + or from a machine's card.
   select(null);
-  refresh();
-  setInterval(refresh, 15000);
 })();
