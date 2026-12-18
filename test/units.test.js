@@ -242,6 +242,32 @@ test('endpoints: since moves only when the state changes', async () => {
   assert.deepEqual([row.state, row.since], ['running', 123000]);
 });
 
+test('endpoints: a namespace with a moving endpoint is asked again after 5 s, a quiet one after 60 s', async () => {
+  const meToken = tokenFileWith();
+  const teamToken = tokenFileWith('hf_team_token');
+  const hf = fakeHf({
+    [`GET ${HF}/me`]: { items: [item('m1', 'initializing')] },
+    [`GET ${HF}/team`]: { items: [item('x', 'paused')] },
+  });
+  let clock = 0;
+  const config = { endpoints: [configured(meToken, 'm1'), configured(teamToken, 'x', { namespace: 'team' })], discoverEndpoints: true };
+  const eps = new Endpoints(config, hf.fetchImpl, () => clock);
+  const count = (ns) => hf.calls.filter((c) => c.url === `${HF}/${ns}`).length;
+  await eps.all();
+  clock = 4999;
+  await eps.all();
+  assert.deepEqual([count('me'), count('team')], [1, 1]);
+  clock = 5000;
+  await eps.all();
+  assert.deepEqual([count('me'), count('team')], [2, 1]);
+  clock = 59999;
+  await eps.all();
+  assert.deepEqual([count('me'), count('team')], [3, 1]);
+  clock = 60000;
+  await eps.all();
+  assert.deepEqual([count('me'), count('team')], [3, 2]);
+});
+
 test('endpoints: with none configured nothing is asked and nothing is listed', async () => {
   const hf = fakeHf({});
   assert.deepEqual(await new Endpoints({ endpoints: [], discoverEndpoints: true }, hf.fetchImpl).all(), []);
