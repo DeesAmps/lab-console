@@ -239,6 +239,21 @@ test('endpoints: a failure never carries the token', async () => {
   assert.equal(JSON.stringify(rows).includes('hf_test_token'), false);
 });
 
+test('endpoints: a token file that cannot be read makes the row offline, in plain words, without its path', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'labc-'));
+  const tokenFile = path.join(dir, 'no-such-token');
+  let asked = 0;
+  const fetchImpl = async () => (asked++, { ok: true, json: async () => ({}) });
+  const [row] = await new Endpoints({ endpoints: [configured(tokenFile, 'big')] }, fetchImpl).all();
+  assert.equal(row.state, 'offline');
+  assert.equal(row.message, 'The Hugging Face token file could not be read.');
+  assert.equal(row.billing, false);
+  assert.equal(JSON.stringify(row).includes(dir), false);
+  assert.equal(JSON.stringify(row).includes('ENOENT'), false);
+  assert.equal(asked, 0); // nothing is sent without a token
+  await assert.rejects(new Endpoint(configured(tokenFile, 'big'), fetchImpl).status(), /^Error: The Hugging Face token file could not be read\.$/);
+});
+
 test('endpoints: since moves only when the state changes', async () => {
   const tokenFile = tokenFileWith();
   const routes = { [`GET ${HF}/me`]: { items: [item('m1', 'initializing')] } };
