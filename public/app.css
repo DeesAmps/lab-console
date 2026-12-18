@@ -129,6 +129,7 @@ main { flex: 1; min-width: 0; position: relative; }
 #endpoints-total { color: var(--muted); white-space: nowrap; }
 #endpoints-total.ok { color: var(--up); }
 #endpoints-total.wait { color: var(--wait); }
+#endpoints-total.bad { color: var(--down); }
 .card-head button { width: 28px; height: 28px; }
 #dashboard button:disabled { opacity: 0.5; cursor: default; }
 #endpoints-list { margin: 0; padding: 4px 0; list-style: none; }

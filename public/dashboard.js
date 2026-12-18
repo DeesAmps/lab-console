@@ -2,7 +2,7 @@
 // total. Start asks first; Pause does not. Uses LabConsole from app.js and LabDash from dash.cjs.
 (() => {
   const { el, toast } = LabConsole;
-  const { endpointView, spending, startQuestion } = LabDash;
+  const { endpointView, spending, startQuestion, pollTrouble } = LabDash;
   const list = document.getElementById('endpoints-list');
   const total = document.getElementById('endpoints-total');
   const note = document.getElementById('endpoints-note');
@@ -16,6 +16,7 @@
   const busy = new Set(); // names with a pause or resume on its way
   let timer = null;
   let asking = 0; // counts requests, so an older answer never overwrites a newer one
+  let failed = false; // the last /api/state poll failed: the rows shown are old
 
   /** Asks a yes/no question in a dialog built like the paste dialog. Resolves true to go ahead. */
   function ask(title, text, confirmLabel) {
@@ -73,7 +74,12 @@
     const now = Date.now();
     if (rows.length) list.replaceChildren(...rows.map((row) => renderRow(row, now)));
     else list.replaceChildren(el('li', { className: 'ep-empty', textContent: 'No endpoints are configured in config.json.' }));
-    const spent = spending(rows);
+    renderTotal();
+  }
+
+  /** The spending total on the card and in the header. */
+  function renderTotal() {
+    const spent = spending(rows, { failed });
     total.textContent = `spending now: ${spent.text}`;
     total.className = spent.tone;
     spend.hidden = rows.length === 0;
@@ -92,15 +98,21 @@
     const mine = ++asking;
     try {
       const res = await fetch(fresh ? '/api/state?fresh=1' : '/api/state');
-      if (!res.ok) throw new Error();
+      if (!res.ok) throw Object.assign(new Error(), { status: res.status });
       const state = await res.json();
       LabConsole.setHosts(state.hosts); // this is the page's only /api/state poll: the + menu's dots come from it too
       if (mine !== asking) return;
       rows = state.endpoints;
+      failed = false;
       showNote('');
       render();
-    } catch {
-      if (mine === asking) showNote('The console is not answering. The states shown may be old.');
+    } catch (e) {
+      if (mine === asking) {
+        // The states shown are old now: the totals say "unknown" until a poll succeeds.
+        failed = true;
+        showNote(pollTrouble(e.status ?? null));
+        renderTotal();
+      }
     } finally {
       if (mine === asking) schedule();
     }
@@ -144,7 +156,7 @@
 // A card whose machine has a VPN script also gets a VPN row, asked for when the Dashboard is shown and every 60 s. ----
 (() => {
   const { el } = LabConsole;
-  const { bytes, rate, percent, uptime, sparkPoints, hot, vpnQuestion, vpnResult, vpnAfterSwitch, vpnChoices } = LabDash;
+  const { bytes, rate, percent, uptime, sparkPoints, hot, pollTrouble, vpnQuestion, vpnResult, vpnAfterSwitch, vpnChoices } = LabDash;
   const container = document.getElementById('machines');
   const SVG = 'http://www.w3.org/2000/svg';
   const EVERY = 5000;
@@ -400,6 +412,12 @@
     const mine = ++asking;
     try {
       const res = await fetch('/api/metrics');
+      if (res.status === 403) {
+        // The console restarted: say so on the Endpoints card, as its own poll does.
+        const note = document.getElementById('endpoints-note');
+        note.textContent = pollTrouble(403);
+        note.hidden = false;
+      }
       if (!res.ok) throw new Error();
       const body = await res.json();
       if (mine === asking) render(body.hosts);

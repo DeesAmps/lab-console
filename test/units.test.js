@@ -901,8 +901,23 @@ test('dash: spending now adds the billing prices and marks unpriced ones', () =>
   assert.deepEqual(spending([ep('running'), small('running'), ep('paused', { name: 'x' })]), { perHour: 13.5, unpriced: false, tone: 'ok', text: '$13.50/h' });
   assert.deepEqual(spending([small('running'), ep('running', { pricePerHour: null })]), { perHour: 2.5, unpriced: true, tone: 'ok', text: '$2.50/h + unpriced' });
   assert.deepEqual(spending([small('running'), ep('initializing')]), { perHour: 13.5, unpriced: false, tone: 'wait', text: '$13.50/h' });
-  assert.deepEqual(spending([ep('paused'), small('scaledToZero'), ep('offline', { name: 'y', billing: false })]), { perHour: 0, unpriced: false, tone: 'idle', text: 'endpoints idle' });
+  assert.deepEqual(spending([ep('paused'), small('scaledToZero')]), { perHour: 0, unpriced: false, tone: 'idle', text: 'endpoints idle' });
   assert.deepEqual(spending([]), { perHour: 0, unpriced: false, tone: 'idle', text: 'endpoints idle' });
+  assert.deepEqual(spending([ep('failed', { billing: false })]), { perHour: 0, unpriced: false, tone: 'idle', text: 'endpoints idle' });
+});
+
+test('dash: spending is "unknown" when a state could not be read, never "idle"', () => {
+  const small = (state, more) => ep(state, { name: 'small', pricePerHour: 2.5, ...more });
+  const offline = ep('offline', { name: 'y', billing: false, message: 'Hugging Face answered 401' });
+  assert.deepEqual(spending([ep('paused'), offline]), { perHour: 0, unpriced: false, tone: 'bad', text: 'endpoints: status unknown' });
+  assert.deepEqual(spending([small('running'), offline]), { perHour: 2.5, unpriced: false, tone: 'bad', text: '$2.50/h + unknown' });
+  assert.deepEqual(spending([small('paused', { stale: true })]), { perHour: 0, unpriced: false, tone: 'bad', text: 'endpoints: status unknown' });
+  assert.deepEqual(spending([small('running', { stale: true })]), { perHour: 2.5, unpriced: false, tone: 'bad', text: '$2.50/h + unknown' });
+  assert.deepEqual(spending([small('running'), ep('running', { pricePerHour: null }), offline]), { perHour: 2.5, unpriced: true, tone: 'bad', text: '$2.50/h + unpriced + unknown' });
+  // The last /api/state poll failed: the rows shown are old.
+  assert.deepEqual(spending([ep('paused')], { failed: true }), { perHour: 0, unpriced: false, tone: 'bad', text: 'endpoints: status unknown' });
+  assert.deepEqual(spending([small('running')], { failed: true }), { perHour: 2.5, unpriced: false, tone: 'bad', text: '$2.50/h + unknown' });
+  assert.deepEqual(spending([small('running')], { failed: false }).text, '$2.50/h');
 });
 
 const dash = createRequire(import.meta.url)('../public/dash.cjs');
@@ -1346,4 +1361,9 @@ test('dash: after a switch the row shows the new server and exit IP at once', ()
   }
   assert.deepEqual(dash.vpnAfterSwitch({ error: 'list not read' }, { ok: true, name: 'us-chi' }), { error: 'list not read' });
   assert.equal(dash.vpnAfterSwitch(null, { ok: true, name: 'us-chi' }), null);
+});
+
+test('dash: a poll that fails says why: an old page, or a console that is not answering', () => {
+  assert.equal(dash.pollTrouble(403), 'This page is from an earlier run. Open the new link the console printed.');
+  for (const status of [null, 500, 502]) assert.equal(dash.pollTrouble(status), 'The console is not answering. The states shown may be old.', String(status));
 });
