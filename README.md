@@ -111,11 +111,13 @@ server it is on now, its exit IP, a list of the other servers with **Switch**, a
 scans and sessions on that machine may see them drop. Cancel has the focus, so Enter
 does not go ahead. While it runs the row says `switching…` and its buttons are greyed;
 a few seconds later it says `Now on us-lax · 203.0.113.237` (or `Already on us-chi`, or
-`Not switched:` and the reason the script gave). When the switch may have happened but
-its end was not seen (no answer within 60 s, or the console closed meanwhile), the row
+`Not switched:` and the reason the script or the console gave for refusing it). When the
+switch may have happened but no result was seen (no answer within 60 s, the console
+closed meanwhile, or the switch ended without a result the console recognises), the row
 says `Outcome unknown:` and the reason; check the server shown once the row refreshes.
-After such a switch a new one is refused for a minute, and while one runs another is
-refused with `A switch is already under way.` Open terminals are expected to stay
+While one runs another is refused with `A switch is already under way.`, and after a
+switch whose end was not seen a new one is refused for a minute, as long as the console
+keeps running. Open terminals are expected to stay
 connected, because SSH from this computer uses the lab network, which the VPN does not
 carry; this has not been confirmed yet.
 
