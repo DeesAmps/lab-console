@@ -38,6 +38,8 @@
     });
   }
 
+  LabConsole.ask = ask; // the machine cards below ask before a VPN switch with the same dialog
+
   function showNote(text) {
     note.textContent = text;
     note.hidden = !text;
@@ -138,19 +140,22 @@
   load();
 })();
 
-// ---- Machine cards: asked for every 5 s, only while the Dashboard is the shown tab and the browser tab is visible. ----
+// ---- Machine cards: asked for every 5 s, only while the Dashboard is the shown tab and the browser tab is visible.
+// A card whose machine has a VPN script also gets a VPN row, asked for when the Dashboard is shown and every 60 s. ----
 (() => {
   const { el } = LabConsole;
-  const { bytes, rate, percent, uptime, sparkPoints, hot } = LabDash;
+  const { bytes, rate, percent, uptime, sparkPoints, hot, vpnQuestion, vpnResult, vpnChoices } = LabDash;
   const container = document.getElementById('machines');
   const SVG = 'http://www.w3.org/2000/svg';
   const EVERY = 5000;
+  const VPN_EVERY = 60000;
   const SPARK_W = 120;
   const SPARK_H = 24;
-  const cards = new Map(); // host id -> { card, dot, body }
+  const cards = new Map(); // host id -> { card, dot, body, vpnBox, vpn } (vpn is the row's controller once made)
   let shown = false;
   let polling = false;
   let timer = null;
+  let vpnTimer = null;
   let asking = 0; // an answer to an older request is dropped
 
   const pct = (n) => (n === null ? '–' : `${Math.round(n)}%`);
@@ -250,7 +255,120 @@
       el('div', { className: 'm-actions' }, terminal, files));
     card.setAttribute('aria-labelledby', title.id);
     card.dataset.host = m.id;
-    return { card, dot, body };
+    return { card, dot, body, vpnBox: card.querySelector('.m-vpn'), vpn: null };
+  }
+
+  /**
+   * The VPN row of one card: the active server and exit IP, a list of the other servers with Switch, and Random.
+   * Built once. refresh() asks the console for the list; a switch always asks first and then refreshes.
+   */
+  function makeVpn(m, box) {
+    const status = el('span', { className: 'vpn-status', textContent: 'VPN: …' });
+    const retry = el('button', { type: 'button', className: 'vpn-retry', textContent: 'Retry', hidden: true });
+    const select = el('select', { className: 'vpn-select', title: 'Server to switch to' });
+    select.setAttribute('aria-label', `VPN server for ${m.label}`);
+    const go = el('button', { type: 'button', textContent: 'Switch', title: 'Switch to the chosen server' });
+    const random = el('button', { type: 'button', textContent: 'Random', title: 'Switch to a random other server' });
+    const controls = el('span', { className: 'vpn-controls', hidden: true }, select, go, random);
+    const result = el('div', { className: 'vpn-result', hidden: true });
+    result.setAttribute('role', 'status');
+    box.append(el('div', { className: 'vpn-line' }, status, retry, controls), result);
+
+    let info = null;
+    let switching = false;
+    let asked = 0; // an answer to an older list request is dropped
+
+    function showResult(text, failed) {
+      result.textContent = text;
+      result.className = failed ? 'vpn-result bad' : 'vpn-result';
+      result.hidden = !text;
+    }
+
+    function fillList(names) {
+      const same = names.join(' ') === [...select.options].map((o) => o.value).join(' ');
+      if (same) return; // leave an open list alone
+      const chosen = select.value;
+      select.replaceChildren(...names.map((name) => el('option', { value: name, textContent: name })));
+      if (names.includes(chosen)) select.value = chosen;
+    }
+
+    function draw() {
+      const failed = info && info.error;
+      retry.hidden = !failed;
+      controls.hidden = !info || Boolean(failed);
+      if (!info) status.textContent = 'VPN: …';
+      else if (failed) status.textContent = `VPN: ${info.error}`;
+      else status.textContent = switching ? 'VPN: switching…' : `VPN: ${info.active || 'unknown'}${info.ip ? ` · ${info.ip}` : ''}`;
+      if (!info || failed) return;
+      const names = vpnChoices(info);
+      fillList(names);
+      select.disabled = switching || names.length === 0;
+      go.disabled = switching || names.length === 0;
+      random.disabled = switching;
+    }
+
+    async function refresh() {
+      if (switching) return; // the switch refreshes when it ends
+      const mine = ++asked;
+      let next;
+      try {
+        const res = await fetch(`/api/vpn?host=${encodeURIComponent(m.id)}`);
+        const body = await res.json().catch(() => null);
+        next = res.ok && body ? body : { error: (body && body.error) || `The console answered ${res.status}.` };
+      } catch {
+        next = { error: 'the console did not answer.' };
+      }
+      if (mine !== asked || switching) return;
+      info = next;
+      draw();
+    }
+
+    async function run(name) {
+      if (switching) return;
+      if (!(await LabConsole.ask('Switch VPN', vpnQuestion(m.label, name), 'Switch'))) return;
+      if (switching) return;
+      switching = true;
+      asked++; // a list request on its way predates the switch
+      showResult('', false);
+      draw();
+      let answer = null;
+      let conflict = false;
+      try {
+        // A random switch sends no name at all: the console answers a null or empty one with 400.
+        const res = await fetch('/api/vpn/rotate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(name ? { host: m.id, name } : { host: m.id }),
+        });
+        answer = await res.json().catch(() => null);
+        conflict = res.status === 409;
+      } catch {
+        answer = null;
+      }
+      switching = false;
+      const line = vpnResult(answer);
+      showResult(conflict && answer && answer.error ? answer.error : line.text, line.failed);
+      draw();
+      refresh();
+    }
+
+    go.addEventListener('click', () => select.value && run(select.value));
+    random.addEventListener('click', () => run(null));
+    retry.addEventListener('click', refresh);
+    return { refresh };
+  }
+
+  /** Asks every VPN row for its list again. */
+  function refreshVpn() {
+    for (const entry of cards.values()) if (entry.vpn) entry.vpn.refresh();
+  }
+
+  function scheduleVpn() {
+    clearTimeout(vpnTimer);
+    vpnTimer = setTimeout(() => {
+      refreshVpn();
+      scheduleVpn();
+    }, VPN_EVERY);
   }
 
   function render(hosts) {
@@ -261,7 +379,12 @@
       container.replaceChildren(...[...cards.values()].map((c) => c.card));
     }
     for (const m of hosts) {
-      const { card, dot, body } = cards.get(m.id);
+      const entry = cards.get(m.id);
+      const { card, dot, body } = entry;
+      if (m.vpn && !entry.vpn) {
+        entry.vpn = makeVpn(m, entry.vpnBox);
+        if (polling) entry.vpn.refresh();
+      }
       const note = noFigures(m);
       card.classList.toggle('off', !m.up);
       dot.className = `dot ${m.up ? 'up' : 'down'}`;
@@ -292,8 +415,13 @@
     if (wanted === polling) return;
     polling = wanted;
     clearTimeout(timer);
+    clearTimeout(vpnTimer);
     asking++; // an answer still on its way neither draws nor schedules the next one
-    if (polling) poll();
+    if (polling) {
+      poll();
+      refreshVpn();
+      scheduleVpn();
+    }
   }
 
   LabConsole.onShow((visible) => {

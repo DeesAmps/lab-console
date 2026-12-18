@@ -101,6 +101,22 @@ be started and paused like the others; their price is not known until you add th
   Hugging Face again at once. A **stale** mark means the last list call failed and the
   row shows the last known state.
 
+## VPN
+
+A machine whose `config.json` entry has `vpn.script` gets a VPN row on its card: the
+server it is on now, its exit IP, a list of the other servers with **Switch**, and
+**Random**. Either one asks first, because a switch interrupts connections: running
+scans and sessions on that machine may see them drop. Cancel has the focus, so Enter
+does not go ahead. While it runs the row says `switching…` and its buttons are greyed;
+a few seconds later it says `Now on us-lax · 203.0.113.237` (or `Already on us-chi`, or
+`Not switched:` and the reason). Open terminals stay connected.
+
+The page can only switch from one server to another. It cannot turn the VPN off or on,
+and no command it runs stops the tunnel. The script writes what it did to
+`~/.cache/lab-console/vpn-rotate.log` on the machine. The row is asked for when the
+Dashboard is shown, after each switch, and every 60 s while it is visible. Nothing
+appears on a machine until the owner adds `vpn.script` for it in `config.json`.
+
 ## Copy and paste
 
 | To do this | Use |
@@ -157,6 +173,7 @@ the same from a double-click.
 | `hosts[].label` | Name shown on the tab. |
 | `hosts[].host`, `port`, `username` | Where to connect. Port defaults to 22. |
 | `hosts[].keyFile` | Path to the private key for that machine. `~` is your home folder. |
+| `hosts[].vpn.script` | Optional. Full path, on that machine, of the VPN script (it must answer `list`, `ip`, `status` and `rotate`). Without it the machine has no VPN row; a switch needs the owner to add it for a machine. |
 | `endpoints[]` | Optional. `namespace`, `name`, `tokenFile` (a file holding a Hugging Face token), `pricePerHour` for display, and `label` (defaults to the name). The old single `endpoint` object is still accepted. |
 | `discoverEndpoints` | Optional, default `true`: also list the other endpoints in the configured namespaces. |
 
@@ -178,6 +195,7 @@ The page is a shell on every configured machine, so access is deliberately narro
   (`known-hosts.json`). If it later changes, the connection is refused with an explanation.
 - **Copied files stay in one folder.** A file's name on the machine never decides where
   it is written here: it is reduced to a plain, Windows-safe name inside the downloads folder.
+- **Fixed commands only for the VPN.** A switch runs the configured script with a server name that matched `^[a-z0-9-]{1,32}$` and the script's own fresh list. Nothing typed on the page reaches a shell, and no command turns the VPN off or on.
 - **Key-based login only.** There is no password prompt and nothing to store.
 
 Passphrase-protected keys are not supported yet. Anyone who can run programs as you on
@@ -191,7 +209,7 @@ npm test
 
 The tests cover the access checks, config validation, host-key pinning, paste cleaning,
 file naming, the endpoint client and how each endpoint state is shown, how a machine's
-figures are read and written, and the commands kept connections run. They start the server on a free local port and contact nothing outside it.
+figures are read and written, the VPN command and its answers, and the commands kept connections run. They start the server on a free local port and contact nothing outside it.
 
 ## Layout
 
@@ -205,11 +223,12 @@ figures are read and written, and the commands kept connections run. They start 
 | `lib/files.js` | Listing remote folders and copying a file here, over SFTP |
 | `lib/endpoint.js` | Hugging Face endpoints: discovery, status, pause, resume |
 | `lib/remote.js` | One kept SSH connection per machine, for running fixed commands on it |
+| `lib/vpn.js` | The VPN list, exit IP and switch for a machine, through fixed commands only |
 | `lib/monitor.js` | The sample command run every 5 s, reading its answer into figures, and the last ten minutes of them |
 | `public/` | The page: tabs, terminals, Dashboard |
 | `public/app.js` | Tabs, terminals, copy and paste, Files panel |
 | `public/dashboard.js` | The Dashboard: the machine cards, the Endpoints card and the header total |
-| `public/dash.cjs` | What each endpoint state is shown as, the spending total, and how machine figures and graphs are written; shared by the page and the tests |
+| `public/dash.cjs` | What each endpoint state is shown as, the spending total, the VPN question and result lines, and how machine figures and graphs are written; shared by the page and the tests |
 | `public/paste.cjs` | What a paste may contain; shared by the page and the tests |
 
 Built with [xterm.js](https://xtermjs.org/), [ssh2](https://github.com/mscdex/ssh2) and

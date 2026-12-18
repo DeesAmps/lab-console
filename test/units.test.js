@@ -1294,3 +1294,29 @@ test('vpn: only the four commands can be formed', async () => {
     assert.doesNotMatch(command, / up\b| down\b/);
   }
 });
+
+test('dash: the VPN question names the machine and the server, or says random', () => {
+  const tail = 'Running scans and sessions on Pi lab may see dropped connections.';
+  assert.equal(dash.vpnQuestion('Pi lab', 'us-lax'), `Switch Pi lab's VPN to us-lax? ${tail}`);
+  assert.equal(dash.vpnQuestion('Pi lab'), `Switch Pi lab's VPN to a random other server? ${tail}`);
+});
+
+test('dash: each answer to a switch has one line, and a failure is marked as one', () => {
+  assert.deepEqual(dash.vpnResult({ ok: true, from: 'us-chi', to: '203.0.113.237', name: 'us-lax' }), { text: 'Now on us-lax · 203.0.113.237', failed: false });
+  assert.equal(dash.vpnResult({ ok: true, to: '1.2.3.4', name: 'us-lax', note: 'The IP did not change.' }).text, 'Now on us-lax · 1.2.3.4 The IP did not change.');
+  assert.equal(dash.vpnResult({ ok: true, name: 'us-lax' }).text, 'Now on us-lax');
+  assert.deepEqual(dash.vpnResult({ ok: true, unchanged: true, name: 'us-chi' }), { text: 'Already on us-chi', failed: false });
+  assert.deepEqual(dash.vpnResult({ ok: false, error: 'Unknown server.' }), { text: 'Not switched: Unknown server.', failed: true });
+  assert.equal(dash.vpnResult({ ok: false, error: 'It timed out.', status: 'wg0 is up' }).text, 'Not switched: It timed out. wg0 is up');
+  assert.equal(dash.vpnResult({ ok: false, error: 'It timed out.', status: null }).text, 'Not switched: It timed out.');
+  assert.equal(dash.vpnResult({ error: 'A switch is already under way.' }).text, 'Not switched: A switch is already under way.');
+  assert.equal(dash.vpnResult(null).text, 'Not switched: the console did not answer.');
+  assert.equal(dash.vpnResult({}).failed, true);
+});
+
+test('dash: the VPN list offers every server but the active one', () => {
+  assert.deepEqual(dash.vpnChoices({ servers: ['us-chi', 'us-lax', 'de-fra'], active: 'us-chi' }), ['us-lax', 'de-fra']);
+  assert.deepEqual(dash.vpnChoices({ servers: ['a', 'b'], active: null }), ['a', 'b']);
+  assert.deepEqual(dash.vpnChoices({ servers: ['a'], active: 'a' }), []);
+  assert.deepEqual(dash.vpnChoices(null), []);
+});

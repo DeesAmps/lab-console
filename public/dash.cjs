@@ -110,7 +110,32 @@
   /** True when a figure should be drawn in the warning colour. */
   const hot = (kind, value) => known(value) && Object.hasOwn(HOT, kind) && value >= HOT[kind];
 
-  const api = { endpointView, spending, startQuestion, minutes, bytes, rate, percent, uptime, sparkPoints, hot };
+  // ---- VPN ----
+  /** The question asked before a switch; no name means a random other server. */
+  function vpnQuestion(label, name) {
+    const to = name ? name : 'a random other server';
+    return `Switch ${label}'s VPN to ${to}? Running scans and sessions on ${label} may see dropped connections.`;
+  }
+
+  /** One line for the answer to a switch, and whether it is a failure. A missing answer is a failure. */
+  function vpnResult(answer) {
+    if (!answer || typeof answer !== 'object') return { text: 'Not switched: the console did not answer.', failed: true };
+    if (answer.ok === true && answer.unchanged) return { text: `Already on ${answer.name}`, failed: false };
+    if (answer.ok === true) {
+      const where = answer.to ? `${answer.name} · ${answer.to}` : answer.name;
+      return { text: `Now on ${where}${answer.note ? ` ${answer.note}` : ''}`, failed: false };
+    }
+    const why = answer.error || 'the console did not answer.';
+    return { text: `Not switched: ${why}${answer.status ? ` ${answer.status}` : ''}`, failed: true };
+  }
+
+  /** The servers to offer in the list: all except the active one. */
+  function vpnChoices(info) {
+    const servers = info && Array.isArray(info.servers) ? info.servers : [];
+    return servers.filter((name) => name !== info.active);
+  }
+
+  const api = { endpointView, spending, startQuestion, minutes, bytes, rate, percent, uptime, sparkPoints, hot, vpnQuestion, vpnResult, vpnChoices };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.LabDash = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

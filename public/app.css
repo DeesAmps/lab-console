@@ -112,6 +112,14 @@ main { flex: 1; min-width: 0; position: relative; }
 .m-note { margin: 4px 0 6px; color: var(--muted); }
 .m-vpn { padding: 0 14px; }
 .m-vpn:empty { display: none; }
+.m-vpn { padding-top: 6px; border-top: 1px solid var(--line); }
+.vpn-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.vpn-status { margin-right: auto; min-width: 0; overflow-wrap: anywhere; }
+.vpn-controls { display: flex; gap: 6px; }
+.vpn-controls[hidden], .vpn-retry[hidden], .vpn-result[hidden] { display: none; }
+.vpn-select { max-width: 11em; }
+.vpn-result { margin-top: 4px; color: var(--muted); overflow-wrap: anywhere; }
+.vpn-result.bad { color: var(--down); }
 .m-actions { display: flex; gap: 8px; margin-top: auto; padding: 8px 14px 12px; }
 #dashboard .m-actions button { padding: 3px 12px; }
 .card { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
